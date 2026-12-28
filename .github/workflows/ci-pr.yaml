@@ -64,6 +64,8 @@ jobs:
       contents: read
       packages: write
     strategy:
+      # 1サービスの検査失敗で、他のサービスのビルドを中断しない
+      fail-fast: false
       matrix:
         service:
           - frontend
