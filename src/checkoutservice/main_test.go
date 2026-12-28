@@ -10,7 +10,9 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 
 	pb "github.com/GoogleCloudPlatform/microservices-demo/src/checkoutservice/genproto"
 )
@@ -70,6 +72,7 @@ type fakePayment struct {
 
 	mu   sync.Mutex
 	keys []string
+	err  error
 }
 
 func (f *fakePayment) Charge(ctx context.Context, r *pb.ChargeRequest) (*pb.ChargeResponse, error) {
@@ -78,6 +81,9 @@ func (f *fakePayment) Charge(ctx context.Context, r *pb.ChargeRequest) (*pb.Char
 	first := len(f.keys) == 1
 	f.mu.Unlock()
 
+	if f.err != nil {
+		return nil, f.err
+	}
 	if first {
 		<-ctx.Done()
 	}
@@ -179,5 +185,21 @@ func TestPlaceOrderUsesDifferentPaymentKeysForDifferentOrders(t *testing.T) {
 	got := payment.receivedKeys()[1:]
 	if len(got) != 2 || got[0] == got[1] {
 		t.Fatalf("payment keys = %q, want two different keys", got)
+	}
+}
+
+// A rejected card must not look like an outage of the checkout service.
+func TestPlaceOrderPaymentErrorCodes(t *testing.T) {
+	for _, tc := range []struct{ payment, want codes.Code }{
+		{codes.InvalidArgument, codes.InvalidArgument},
+		{codes.Unavailable, codes.Internal},
+	} {
+		t.Run(tc.payment.String(), func(t *testing.T) {
+			cs := newTestService(t, &fakePayment{err: status.Error(tc.payment, "payment failed")})
+			_, err := cs.PlaceOrder(context.Background(), placeOrderRequest("order-key-1"))
+			if got := status.Code(err); got != tc.want {
+				t.Errorf("code = %v, want %v (err: %v)", got, tc.want, err)
+			}
+		})
 	}
 }

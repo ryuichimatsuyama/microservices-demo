@@ -425,6 +425,10 @@ func (cs *checkoutService) PlaceOrder(ctx context.Context, req *pb.PlaceOrderReq
 	// orderIDは試行ごとに変わるため、再試行でも変わらないキーを渡して二重決済を防ぐ
 	txID, err := cs.chargeCard(ctx, &total, req.CreditCard, idempotencyKey)
 	if err != nil {
+		// カードの拒否は入力の誤りなので、サービスの障害(Internal)と区別して返す
+		if status.Code(err) == codes.InvalidArgument {
+			return nil, status.Errorf(codes.InvalidArgument, "failed to charge card: %v", err)
+		}
 		return nil, status.Errorf(codes.Internal, "failed to charge card: %+v", err)
 	}
 	log.Infof("payment went through (transaction_id: %s)", txID)
@@ -577,7 +581,7 @@ func (cs *checkoutService) chargeCard(ctx context.Context, amount *pb.Money, pay
 		CreditCard:     paymentInfo,
 		IdempotencyKey: idempotencyKey})
 	if err != nil {
-		return "", fmt.Errorf("could not charge the card: %+v", err)
+		return "", fmt.Errorf("could not charge the card: %w", err)
 	}
 	return paymentResp.GetTransactionId(), nil
 }

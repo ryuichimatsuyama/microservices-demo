@@ -11,7 +11,7 @@ spec:
   metrics:
     # 新しい版で失敗したリクエストの件数。
     # 注文が少なく割合では判定が安定しないため、件数で判定する。
-    # 2件以上で元の版に戻す。1件はカードの拒否などの偶発的な失敗として許容する。
+    # 2件以上で元の版に戻す。1件は偶発的な失敗として許容する。
     - name: canary-errors
       interval: 30s
       count: 3
@@ -33,8 +33,10 @@ spec:
           queries:
             good: "sum:istio.mesh.request.count{ {{- $scope }},grpc_response_status:0}.as_count()"
             total: "sum:istio.mesh.request.count{ {{- $scope }}}.as_count()"
-          # 全件失敗だと成功側の時系列が存在しないため、0として扱う
-          formula: "default_zero(total) - default_zero(good)"
+            # カードの拒否など利用者側の入力の問題(INVALID_ARGUMENT)は、失敗に数えない
+            rejected: "sum:istio.mesh.request.count{ {{- $scope }},grpc_response_status:3}.as_count()"
+          # 該当するリクエストがないと時系列が存在しないため、0として扱う
+          formula: "default_zero(total) - default_zero(good) - default_zero(rejected)"
 
     # 判定に必要なリクエストが新しい版に届いているか。
     # 足りない場合やデータがない場合は、InconclusiveとしてRolloutを一時停止させる。

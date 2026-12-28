@@ -53,6 +53,15 @@ jobs:
           go test
           popd
         done
+    - uses: actions/setup-node@v4
+      with:
+        node-version: '24'
+    - name: Node.js Unit Tests
+      timeout-minutes: 10
+      working-directory: src/paymentservice
+      run: |
+        npm ci --ignore-scripts
+        npm test
     - name: C# Unit Tests
       timeout-minutes: 10
       run: |
