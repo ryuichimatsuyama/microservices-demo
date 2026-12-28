@@ -1,4 +1,7 @@
 {{- if and .Values.checkoutService.create .Values.argoRollouts.enabled }}
+{{- $scope := printf "reporter:source,destination_workload:%s,request_protocol:grpc,kube_namespace:%s" .Values.checkoutService.name .Release.Namespace }}
+{{- $total := printf "sum:istio.mesh.request.count{%s}.as_count()" $scope }}
+{{- $good := printf "sum:istio.mesh.request.count{%s,grpc_response_status:0}.as_count()" $scope }}
 apiVersion: argoproj.io/v1alpha1
 kind: AnalysisTemplate
 metadata:
@@ -12,28 +15,29 @@ spec:
       count: 3
       failureLimit: 1
 
-      successCondition: len(result) > 0 && result[0] == 0
-      failureCondition: len(result) > 0 && result[0] == 1
+      # resultは、直近1hと5mのgRPCエラー率のうち小さい方。
+      # しきい値を超えるのは、両方のエラー率が超えたときだけになる。
+      # データなし(nil)はどちらの条件も満たさず、InconclusiveとしてRolloutを一時停止させる。
+      successCondition: "!isNil(result) && default(result, 0) <= 0.0144"
+      failureCondition: "default(result, 0) > 0.0144"
 
       provider:
-        prometheus:
-          address: http://monitoring-kube-prometheus-prometheus.monitoring.svc.cluster.local:9090
-          query: |
-            (
-              sum(
-                slo:sli_error:ratio_rate1h{
-                  sloth_service="checkoutservice",
-                  sloth_slo="availability"
-                }
-              ) > bool 0.0144
-            )
-            *
-            (
-              sum(
-                slo:sli_error:ratio_rate5m{
-                  sloth_service="checkoutservice",
-                  sloth_slo="availability"
-                }
-              ) > bool 0.0144
-            )
+        datadog:
+          apiVersion: v2
+          # Argo Rollouts Controllerのnamespace(argo-rollouts)にあるSecret。
+          # キー: address (https://api.ap1.datadoghq.com), api-key, app-key
+          secretRef:
+            name: datadog
+            namespaced: false
+          interval: 1h
+          # moving_rollupの最後の値が、現在から遡った各期間の合計になる
+          aggregator: last
+          queries:
+            good_1h: "moving_rollup({{ $good }}, 3600, 'sum')"
+            total_1h: "moving_rollup({{ $total }}, 3600, 'sum')"
+            good_5m: "moving_rollup({{ $good }}, 300, 'sum')"
+            total_5m: "moving_rollup({{ $total }}, 300, 'sum')"
+          # 1 - max(1hの成功率, 5mの成功率)。max(a, b) = (a + b + |a - b|) / 2
+          # エラーが0件だとエラー側の時系列が存在しないため、成功側から計算する
+          formula: "1 - (good_1h / total_1h + good_5m / total_5m + abs(good_1h / total_1h - good_5m / total_5m)) / 2"
 {{- end }}

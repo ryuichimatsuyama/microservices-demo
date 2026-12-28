@@ -28,6 +28,9 @@ slos:
       enabled: false
 
 opentelemetryCollector:
+  # PR環境のnamespaceにはdatadog-secretがないため、外部送信を行わない
+  datadog:
+    enabled: false
   clusterRbac:
     create: false
 

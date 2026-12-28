@@ -39,6 +39,11 @@ authorizationPolicies:
 opentelemetryCollector:
   create: true
   name: opentelemetrycollector
+  # Send telemetry to Datadog. Requires the Secret "datadog-secret" (key: api-key) in the release namespace.
+  # If false, the collector still receives OTLP but does not send anything outside the cluster.
+  datadog:
+    enabled: true
+  # The k8sattributes processor is used only if this RBAC is created.
   clusterRbac:
     create: true
   # Specifies the project id for the otel collector. If set as "PROJECT_ID" (default value), an initContainer will automatically retrieve the project id value from the metadata server.
@@ -338,6 +343,10 @@ slos:
       latencyThresholdMs: "500.0"
 
 istioRevision: 1-30
+
+namespace:
+  # Specifies if the Namespace of the release is created by this chart.
+  create: true
 
 resilience:
   defaults:
