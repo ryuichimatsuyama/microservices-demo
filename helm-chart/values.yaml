@@ -89,7 +89,7 @@ checkoutService:
   replicas: 2
   image:
     repository: "checkoutservice"
-    tag: 9a13edfcb58359af690831bcc00331e997678a59
+    tag: 754348dcfc268e09c681b6e1d386abe6af353438
   create: true
   name: checkoutservice
   resources:
