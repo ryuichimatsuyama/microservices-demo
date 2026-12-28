@@ -1,7 +1,6 @@
 {{- if and .Values.checkoutService.create .Values.argoRollouts.enabled }}
-{{- $scope := printf "reporter:source,destination_workload:%s,request_protocol:grpc,kube_namespace:%s" .Values.checkoutService.name .Release.Namespace }}
-{{- $total := printf "sum:istio.mesh.request.count{%s}.as_count()" $scope }}
-{{- $good := printf "sum:istio.mesh.request.count{%s,grpc_response_status:0}.as_count()" $scope }}
+{{- /* destination_service_nameで、新しい版(canary)に届いたリクエストだけに絞る */}}
+{{- $scope := printf "reporter:source,destination_service_name:%s-canary,request_protocol:grpc,kube_namespace:%s" .Values.checkoutService.name .Release.Namespace }}
 apiVersion: argoproj.io/v1alpha1
 kind: AnalysisTemplate
 metadata:
@@ -10,16 +9,15 @@ metadata:
 
 spec:
   metrics:
-    - name: checkout-fast-burn
+    # 新しい版で失敗したリクエストの件数。
+    # 注文が少なく割合では判定が安定しないため、件数で判定する。
+    # 2件以上で元の版に戻す。1件はカードの拒否などの偶発的な失敗として許容する。
+    - name: canary-errors
       interval: 30s
       count: 3
-      failureLimit: 1
-
-      # resultは、直近1hと5mのgRPCエラー率のうち小さい方。
-      # しきい値を超えるのは、両方のエラー率が超えたときだけになる。
-      # データなし(nil)はどちらの条件も満たさず、InconclusiveとしてRolloutを一時停止させる。
-      successCondition: "!isNil(result) && default(result, 0) <= 0.0144"
-      failureCondition: "default(result, 0) > 0.0144"
+      failureLimit: 0
+      successCondition: "!isNil(result) && default(result, 0) < 2"
+      failureCondition: "default(result, 0) >= 2"
 
       provider:
         datadog:
@@ -29,15 +27,30 @@ spec:
           secretRef:
             name: datadog
             namespaced: false
-          interval: 1h
-          # moving_rollupの最後の値が、現在から遡った各期間の合計になる
-          aggregator: last
+          # 直近5分の合計。Rolloutの待機時間(5m)に合わせる
+          interval: 5m
+          aggregator: sum
           queries:
-            good_1h: "moving_rollup({{ $good }}, 3600, 'sum')"
-            total_1h: "moving_rollup({{ $total }}, 3600, 'sum')"
-            good_5m: "moving_rollup({{ $good }}, 300, 'sum')"
-            total_5m: "moving_rollup({{ $total }}, 300, 'sum')"
-          # 1 - max(1hの成功率, 5mの成功率)。max(a, b) = (a + b + |a - b|) / 2
-          # エラーが0件だとエラー側の時系列が存在しないため、成功側から計算する
-          formula: "1 - (good_1h / total_1h + good_5m / total_5m + abs(good_1h / total_1h - good_5m / total_5m)) / 2"
+            good: "sum:istio.mesh.request.count{ {{- $scope }},grpc_response_status:0}.as_count()"
+            total: "sum:istio.mesh.request.count{ {{- $scope }}}.as_count()"
+          # 全件失敗だと成功側の時系列が存在しないため、0として扱う
+          formula: "default_zero(total) - default_zero(good)"
+
+    # 判定に必要なリクエストが新しい版に届いているか。
+    # 足りない場合やデータがない場合は、InconclusiveとしてRolloutを一時停止させる。
+    - name: canary-requests
+      interval: 30s
+      count: 3
+      successCondition: "!isNil(result) && default(result, 0) >= 3"
+      failureCondition: "false"
+
+      provider:
+        datadog:
+          apiVersion: v2
+          secretRef:
+            name: datadog
+            namespaced: false
+          interval: 5m
+          aggregator: sum
+          query: "sum:istio.mesh.request.count{ {{- $scope }}}.as_count()"
 {{- end }}
