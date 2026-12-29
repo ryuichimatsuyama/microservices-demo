@@ -407,19 +407,22 @@ resilience:
     checkoutservice:
       enabled: true
       virtualService:
-        timeout: 1s
+        # paymentserviceの全体 (4s) を待てる長さにする。checkoutserviceが決済後の処理を
+        # 続ける上限 (10s、orderCompletionTimeout) よりは短くする
+        timeout: 8s
         retries:
           attempts: 1
-          perTryTimeout: 200ms
+          perTryTimeout: 5s
           retryOn: "connect-failure,refused-stream,unavailable,reset"
 
     paymentservice:
       enabled: true
       virtualService:
-        timeout: 1s
+        # 短く打ち切ると、決済は成功したのに結果を受け取れなくなる
+        timeout: 4s
         retries:
           attempts: 1
-          perTryTimeout: 200ms
+          perTryTimeout: 2s
           retryOn: "connect-failure,refused-stream,unavailable,reset"
 
 prEnvironment:
