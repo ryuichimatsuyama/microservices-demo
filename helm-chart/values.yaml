@@ -187,7 +187,7 @@ paymentService:
   replicas: 2
   image:
     repository: "paymentservice"
-    tag: 29a83010004aa3b06cefcdc1505dfdf2b2e84076
+    tag: 3bc86e629d0ca76a8f188cde17a0c5a5c571679e
   create: true
   name: paymentservice
   resources:
