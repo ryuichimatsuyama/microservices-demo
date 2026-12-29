@@ -17,6 +17,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"html/template"
 	"io"
@@ -32,6 +33,8 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	pb "github.com/GoogleCloudPlatform/microservices-demo/src/frontend/genproto"
 	"github.com/GoogleCloudPlatform/microservices-demo/src/frontend/money"
@@ -312,10 +315,24 @@ func (fe *frontendServer) viewCartHandler(w http.ResponseWriter, r *http.Request
 		"show_currency":    true,
 		"total_cost":       totalPrice,
 		"items":            items,
+		"idempotency_key":  uuid.NewString(),
 		"expiration_years": []int{year, year + 1, year + 2, year + 3, year + 4},
 	})); err != nil {
 		log.Println(err)
 	}
+}
+
+var errOrderRejected = stderrors.New("We could not place this order. Please check your cart and card details, then try again. We accept VISA and MasterCard.")
+
+// orderIdempotencyKey は、カート画面に埋め込んだキーから注文のキーを作る。
+// 押し直しでは同じ値になる。他人のキーで注文結果を読まれないよう、セッションごとに分ける。
+func orderIdempotencyKey(sessionID, formKey string) string {
+	formID, err := uuid.Parse(formKey)
+	if err != nil {
+		// 画面を通さない注文(負荷試験など)
+		return uuid.NewString()
+	}
+	return uuid.NewSHA1(formID, []byte(sessionID)).String()
 }
 
 func (fe *frontendServer) placeOrderHandler(w http.ResponseWriter, r *http.Request) {
@@ -352,7 +369,7 @@ func (fe *frontendServer) placeOrderHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	idempotencyKey := uuid.NewString()
+	idempotencyKey := orderIdempotencyKey(sessionID(r), r.FormValue("idempotency_key"))
 
 	order, err := pb.NewCheckoutServiceClient(fe.checkoutSvcConn).
 		PlaceOrder(r.Context(), &pb.PlaceOrderRequest{
@@ -373,6 +390,12 @@ func (fe *frontendServer) placeOrderHandler(w http.ResponseWriter, r *http.Reque
 				Country:       payload.Country},
 		})
 	if err != nil {
+		// カードの拒否など、入力を直せば注文できる場合は、サーバーの障害と区別する
+		if status.Code(err) == codes.InvalidArgument {
+			log.WithField("error", err).Warn("order rejected")
+			renderHTTPError(log, r, w, errOrderRejected, http.StatusUnprocessableEntity)
+			return
+		}
 		renderHTTPError(log, r, w, errors.Wrap(err, "failed to complete the order"), http.StatusInternalServerError)
 		return
 	}

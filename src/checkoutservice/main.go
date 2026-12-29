@@ -32,6 +32,7 @@ import (
 	"google.golang.org/grpc/health"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 
 	pb "github.com/GoogleCloudPlatform/microservices-demo/src/checkoutservice/genproto"
 	money "github.com/GoogleCloudPlatform/microservices-demo/src/checkoutservice/money"
@@ -50,6 +51,9 @@ const (
 )
 
 var log *logrus.Logger
+
+// 決済から結果の保存までの上限。注文のロック(30秒)より短くする
+var orderCompletionTimeout = 10 * time.Second
 
 func init() {
 	log = logrus.New()
@@ -260,6 +264,7 @@ func (cs *checkoutService) PlaceOrder(ctx context.Context, req *pb.PlaceOrderReq
 
 	resultKey := "checkout:idempotency:" + idempotencyKey
 	lockKey := "checkout:idempotency:lock:" + idempotencyKey
+	draftKey := "checkout:idempotency:draft:" + idempotencyKey
 
 	// ① すでに処理済みなら保存済みresponseを返す
 	cached, err := cs.redisClient.Get(ctx, resultKey).Result()
@@ -403,6 +408,82 @@ func (cs *checkoutService) PlaceOrder(ctx context.Context, req *pb.PlaceOrderReq
 		idempotencyKey,
 	)
 
+	// ロックを取るまでの間に、別の試行が完了していることがある
+	if done, err := loadProto(ctx, cs.redisClient, resultKey, &pb.PlaceOrderResponse{}); err != nil {
+		return nil, status.Errorf(codes.Internal, "failed to read idempotency state: %v", err)
+	} else if done != nil {
+		return done, nil
+	}
+
+	// 前回の試行が決済以降で止まっていれば、同じ内容で続きから処理する。
+	// カートは空になっている可能性があるため、読み直さない
+	order, err := loadProto(ctx, cs.redisClient, draftKey, &pb.OrderResult{})
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "failed to read order draft: %v", err)
+	}
+	if order == nil {
+		order, err = cs.newOrder(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		if err := saveProto(ctx, cs.redisClient, draftKey, order); err != nil {
+			return nil, status.Errorf(codes.Internal, "failed to save order draft: %v", err)
+		}
+	} else {
+		log.Infof("[PlaceOrder] resuming order_id=%q idempotency_key=%q", order.GetOrderId(), idempotencyKey)
+	}
+
+	// 決済だけ済んだ状態で止まらないよう、ここからは呼び出し元が切断しても続ける
+	workCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), orderCompletionTimeout)
+	defer cancel()
+
+	// orderIDは試行ごとに変わりうるため、再試行でも変わらないキーを渡して二重決済を防ぐ
+	txID, err := cs.chargeCard(workCtx, orderTotal(order), req.CreditCard, idempotencyKey)
+	if err != nil {
+		// カードの拒否は入力の誤りなので、サービスの障害(Internal)と区別して返す
+		if status.Code(err) == codes.InvalidArgument {
+			// 決済されていないので、入力を直した次の試行では注文を作り直す
+			if err := cs.redisClient.Del(workCtx, draftKey).Err(); err != nil {
+				log.Warnf("[PlaceOrder] failed to delete order draft idempotency_key=%q: %v", idempotencyKey, err)
+			}
+			return nil, status.Errorf(codes.InvalidArgument, "failed to charge card: %v", err)
+		}
+		return nil, status.Errorf(codes.Internal, "failed to charge card: %+v", err)
+	}
+	log.Infof("payment went through (transaction_id: %s)", txID)
+
+	order.ShippingTrackingId, err = cs.shipOrder(workCtx, order.GetShippingAddress(), cartItemsOf(order))
+	if err != nil {
+		return nil, status.Errorf(codes.Unavailable, "shipping error: %+v", err)
+	}
+
+	// 注文は成立したので、カートやメールの処理より先に結果を保存する
+	response := &pb.PlaceOrderResponse{Order: order}
+	if err := saveProto(workCtx, cs.redisClient, resultKey, response); err != nil {
+		return nil, status.Errorf(codes.Internal, "failed to save PlaceOrder response to Redis: %v", err)
+	}
+	log.Infof("[PlaceOrder] result cached idempotency_key=%q", idempotencyKey)
+
+	if err := cs.emptyUserCart(workCtx, req.UserId); err != nil {
+		log.Warnf("[PlaceOrder] order_id=%q: %v", order.GetOrderId(), err)
+	}
+
+	// メールの遅れで注文の応答を待たせない
+	go func() {
+		mailCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), orderCompletionTimeout)
+		defer cancel()
+		if err := cs.sendOrderConfirmation(mailCtx, req.Email, order); err != nil {
+			log.Warnf("failed to send order confirmation order_id=%q: %+v", order.GetOrderId(), err)
+			return
+		}
+		log.Infof("order confirmation email sent order_id=%q", order.GetOrderId())
+	}()
+
+	return response, nil
+}
+
+// newOrder prices the user's cart. Nothing has been charged or shipped yet.
+func (cs *checkoutService) newOrder(ctx context.Context, req *pb.PlaceOrderRequest) (*pb.OrderResult, error) {
 	orderID, err := uuid.NewUUID()
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "failed to generate order uuid")
@@ -412,85 +493,62 @@ func (cs *checkoutService) PlaceOrder(ctx context.Context, req *pb.PlaceOrderReq
 	if err != nil {
 		return nil, status.Error(codes.Internal, err.Error())
 	}
+	// 商品のない注文で送料だけを決済しない
+	if len(prep.orderItems) == 0 {
+		return nil, status.Error(codes.InvalidArgument, "cart is empty")
+	}
 
-	total := pb.Money{CurrencyCode: req.UserCurrency,
-		Units: 0,
-		Nanos: 0}
-	total = money.Must(money.Sum(total, *prep.shippingCostLocalized))
-	for _, it := range prep.orderItems {
-		multPrice := money.MultiplySlow(*it.Cost, uint32(it.GetItem().GetQuantity()))
+	return &pb.OrderResult{
+		OrderId:         orderID.String(),
+		ShippingCost:    prep.shippingCostLocalized,
+		ShippingAddress: req.Address,
+		Items:           prep.orderItems,
+	}, nil
+}
+
+func orderTotal(order *pb.OrderResult) *pb.Money {
+	total := *order.GetShippingCost()
+	for _, it := range order.GetItems() {
+		multPrice := money.MultiplySlow(*it.GetCost(), uint32(it.GetItem().GetQuantity()))
 		total = money.Must(money.Sum(total, multPrice))
 	}
+	return &total
+}
 
-	// orderIDは試行ごとに変わるため、再試行でも変わらないキーを渡して二重決済を防ぐ
-	txID, err := cs.chargeCard(ctx, &total, req.CreditCard, idempotencyKey)
+func cartItemsOf(order *pb.OrderResult) []*pb.CartItem {
+	items := make([]*pb.CartItem, len(order.GetItems()))
+	for i, it := range order.GetItems() {
+		items[i] = it.GetItem()
+	}
+	return items
+}
+
+// loadProto decodes the value at key into msg. It returns nil if there is none.
+func loadProto[T proto.Message](ctx context.Context, rdb *redis.Client, key string, msg T) (T, error) {
+	var none T
+	encoded, err := rdb.Get(ctx, key).Bytes()
+	if err == redis.Nil {
+		return none, nil
+	}
 	if err != nil {
-		// カードの拒否は入力の誤りなので、サービスの障害(Internal)と区別して返す
-		if status.Code(err) == codes.InvalidArgument {
-			return nil, status.Errorf(codes.InvalidArgument, "failed to charge card: %v", err)
-		}
-		return nil, status.Errorf(codes.Internal, "failed to charge card: %+v", err)
+		return none, err
 	}
-	log.Infof("payment went through (transaction_id: %s)", txID)
+	if err := protojson.Unmarshal(encoded, msg); err != nil {
+		return none, err
+	}
+	return msg, nil
+}
 
-	shippingTrackingID, err := cs.shipOrder(ctx, req.Address, prep.cartItems)
+func saveProto(ctx context.Context, rdb *redis.Client, key string, msg proto.Message) error {
+	encoded, err := protojson.Marshal(msg)
 	if err != nil {
-		return nil, status.Errorf(codes.Unavailable, "shipping error: %+v", err)
+		return err
 	}
-
-	_ = cs.emptyUserCart(ctx, req.UserId)
-
-	orderResult := &pb.OrderResult{
-		OrderId:            orderID.String(),
-		ShippingTrackingId: shippingTrackingID,
-		ShippingCost:       prep.shippingCostLocalized,
-		ShippingAddress:    req.Address,
-		Items:              prep.orderItems,
-	}
-
-	if err := cs.sendOrderConfirmation(ctx, req.Email, orderResult); err != nil {
-		log.Warnf("failed to send order confirmation to %q: %+v", req.Email, err)
-	} else {
-		log.Infof("order confirmation email sent to %q", req.Email)
-	}
-	response := &pb.PlaceOrderResponse{
-		Order: orderResult,
-	}
-
-	// PlaceOrder成功結果をRedisへ保存
-	encoded, err := protojson.Marshal(response)
-	if err != nil {
-		return nil, status.Errorf(
-			codes.Internal,
-			"failed to encode PlaceOrder response: %v",
-			err,
-		)
-	}
-
-	if err := cs.redisClient.Set(
-		ctx,
-		resultKey,
-		encoded,
-		time.Hour,
-	).Err(); err != nil {
-		return nil, status.Errorf(
-			codes.Internal,
-			"failed to save PlaceOrder response to Redis: %v",
-			err,
-		)
-	}
-
-	log.Infof(
-		"[PlaceOrder] result cached idempotency_key=%q",
-		idempotencyKey,
-	)
-
-	return response, nil
+	return rdb.Set(ctx, key, encoded, time.Hour).Err()
 }
 
 type orderPrep struct {
 	orderItems            []*pb.OrderItem
-	cartItems             []*pb.CartItem
 	shippingCostLocalized *pb.Money
 }
 
@@ -514,7 +572,6 @@ func (cs *checkoutService) prepareOrderItemsAndShippingQuoteFromCart(ctx context
 	}
 
 	out.shippingCostLocalized = shippingPrice
-	out.cartItems = cartItems
 	out.orderItems = orderItems
 	return out, nil
 }
