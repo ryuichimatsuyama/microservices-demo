@@ -152,7 +152,7 @@ class HipsterShopServer {
         resultKey,
         JSON.stringify(response),
         {
-          EX: 3600,
+          EX: 24 * 60 * 60, // checkoutserviceの結果と同じ長さにする
         }
       );
 

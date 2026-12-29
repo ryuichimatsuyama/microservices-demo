@@ -139,7 +139,7 @@ func placeOrderRequest(key string) *pb.PlaceOrderRequest {
 		UserCurrency:   "USD",
 		Email:          "test@example.com",
 		Address:        &pb.Address{},
-		CreditCard:     &pb.CreditCardInfo{},
+		CreditCard:     &pb.CreditCardInfo{CreditCardNumber: "4432801561520454"},
 		IdempotencyKey: key,
 	}
 }
@@ -222,6 +222,7 @@ type shop struct {
 	failShip bool
 	declined bool
 	mailGate chan struct{} // emails wait until it is closed
+	mailed   chan string
 	onCharge func()
 }
 
@@ -241,7 +242,8 @@ func (s *shop) EmptyCart(context.Context, *pb.EmptyCartRequest) (*pb.Empty, erro
 func (s *shop) Charge(_ context.Context, r *pb.ChargeRequest) (*pb.ChargeResponse, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.declined {
+	_, paidBefore := s.charged[r.GetIdempotencyKey()]
+	if s.declined || (!paidBefore && r.GetCreditCard().GetCreditCardNumber() == "") {
 		return nil, status.Error(codes.InvalidArgument, "declined")
 	}
 	if _, ok := s.charged[r.GetIdempotencyKey()]; !ok {
@@ -267,7 +269,8 @@ func (s *shop) ShipOrder(context.Context, *pb.ShipOrderRequest) (*pb.ShipOrderRe
 	return &pb.ShipOrderResponse{TrackingId: "t1"}, nil
 }
 
-func (s *shop) SendOrderConfirmation(ctx context.Context, _ *pb.SendOrderConfirmationRequest) (*pb.Empty, error) {
+func (s *shop) SendOrderConfirmation(ctx context.Context, r *pb.SendOrderConfirmationRequest) (*pb.Empty, error) {
+	s.mailed <- r.GetEmail()
 	select {
 	case <-s.mailGate:
 	case <-ctx.Done():
@@ -307,6 +310,7 @@ func newShop(t *testing.T) (*checkoutService, *shop) {
 		cart:     []*pb.CartItem{{ProductId: "p1", Quantity: 1}},
 		charged:  map[string]int64{},
 		mailGate: make(chan struct{}),
+		mailed:   make(chan string, 10),
 	}
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

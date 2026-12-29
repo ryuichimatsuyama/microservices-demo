@@ -63,6 +63,8 @@ class ExpiredCreditCard extends CreditCardError {
 module.exports = function charge (request) {
   const { amount, credit_card: creditCard } = request;
   const cardNumber = creditCard.credit_card_number;
+  // simple-card-validatorは空の番号で、コードのない例外を投げる
+  if (!cardNumber) { throw new InvalidCreditCard(); }
   const cardInfo = cardValidator(cardNumber);
   const {
     card_type: cardType,

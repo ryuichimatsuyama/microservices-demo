@@ -32,3 +32,13 @@ for (const [name, req] of [
     assert.throws(() => charge(req), { code: grpc.status.INVALID_ARGUMENT });
   });
 }
+
+// checkoutservice asks for an earlier payment without a card. If there is none,
+// it must be told so instead of being charged or getting an outage.
+test('rejects an empty card with INVALID_ARGUMENT', () => {
+  const empty = { credit_card_number: '', credit_card_cvv: 0, credit_card_expiration_year: 0, credit_card_expiration_month: 0 };
+  assert.throws(
+    () => charge({ ...request('4432801561520454'), credit_card: empty }),
+    { code: grpc.status.INVALID_ARGUMENT }
+  );
+});
