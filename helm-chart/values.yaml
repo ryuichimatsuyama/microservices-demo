@@ -89,7 +89,7 @@ checkoutService:
   replicas: 2
   image:
     repository: "checkoutservice"
-    tag: 91f07e09160fdb67f4ca88a78fe01bfaf4625468
+    tag: a76c95507c13fce551d3c78e0b95939affcf6ab4
   create: true
   name: checkoutservice
   resources:
@@ -187,7 +187,7 @@ paymentService:
   replicas: 2
   image:
     repository: "paymentservice"
-    tag: 3bc86e629d0ca76a8f188cde17a0c5a5c571679e
+    tag: a76c95507c13fce551d3c78e0b95939affcf6ab4
   create: true
   name: paymentservice
   resources:
