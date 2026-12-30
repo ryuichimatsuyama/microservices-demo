@@ -127,6 +127,8 @@ target "shippingservice" {
 target "emailservice" {
   context = "./src/emailservice"
   dockerfile = "Dockerfile"
+  # キャッシュが残るとapk upgradeが実行されず、OSの脆弱性の修正が入らない
+  no-cache-filter = ["final"]
   tags = ["ghcr.io/ryuichimatsuyama/emailservice:${TAG}"]
 
   cache-from = [
