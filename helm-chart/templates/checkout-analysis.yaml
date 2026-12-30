@@ -67,4 +67,39 @@ spec:
             rejected: "sum:istio.mesh.request.count{ {{- $scope }},grpc_response_status:3}.as_count()"
           # 該当するリクエストがないと時系列が存在しないため、0として扱う
           formula: "default_zero(total) - default_zero(good) - default_zero(rejected)"
+---
+# リリース中ずっと新しい版の失敗を見張り、2件に達したらすぐに元の版へ戻す。
+# checkout-availabilityは、必要な件数が届いた後の合格の判定に使う
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: checkout-watch
+  namespace: {{ .Release.Namespace }}
+
+spec:
+  metrics:
+    # countがないため、Rolloutが終わるまで繰り返す
+    - name: canary-errors-watch
+      interval: 30s
+      failureLimit: 0
+      # データがないのはリクエストが届く前なので、失敗0件とみなす
+      successCondition: "default(result, 0) < 2"
+      failureCondition: "default(result, 0) >= 2"
+
+      provider:
+        datadog:
+          apiVersion: v2
+          secretRef:
+            name: datadog
+            namespaced: false
+          # 前のリリースの失敗を数えないように、checkout-availabilityより短くする
+          interval: 5m
+          aggregator: sum
+          queries:
+            good: "sum:istio.mesh.request.count{ {{- $scope }},grpc_response_status:0}.as_count()"
+            total: "sum:istio.mesh.request.count{ {{- $scope }}}.as_count()"
+            # カードの拒否など利用者側の入力の問題(INVALID_ARGUMENT)は、失敗に数えない
+            rejected: "sum:istio.mesh.request.count{ {{- $scope }},grpc_response_status:3}.as_count()"
+          # 該当するリクエストがないと時系列が存在しないため、0として扱う
+          formula: "default_zero(total) - default_zero(good) - default_zero(rejected)"
 {{- end }}

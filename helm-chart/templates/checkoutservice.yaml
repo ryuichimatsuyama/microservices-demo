@@ -55,6 +55,11 @@ spec:
             name: {{ .Values.checkoutService.name }}
             routes:
               - primary
+      # 待機中も新しい版の失敗を見張り、判定の段階を待たずに元の版へ戻す
+      analysis:
+        startingStep: 1
+        templates:
+          - templateName: checkout-watch
       steps:
         - setWeight: 20
         - pause:
