@@ -61,7 +61,7 @@ adService:
   image:
     registry: ghcr.io
     repository: ryuichimatsuyama/adservice
-    tag: b3631cd8ed50635590d430a06451f75f592610b8
+    tag: b8e9c3860b4434f130630504b91fcfadef6e8f4d
   create: true
   name: adservice
   resources:
@@ -74,7 +74,7 @@ adService:
 cartService:
   image:
     repository: "cartservice"
-    tag: b3631cd8ed50635590d430a06451f75f592610b8
+    tag: b8e9c3860b4434f130630504b91fcfadef6e8f4d
   create: true
   name: cartservice
   resources:
@@ -176,7 +176,7 @@ frontend:
 loadGenerator:
   image:
     repository: "loadgenerator"
-    tag: b3631cd8ed50635590d430a06451f75f592610b8
+    tag: b8e9c3860b4434f130630504b91fcfadef6e8f4d
   create: true
   name: loadgenerator
   checkFrontendInitContainer: true
@@ -278,7 +278,7 @@ cartDatabase:
 shoppingAssistantService:
   image:
     repository: "shoppingassistantservice"
-    tag: b3631cd8ed50635590d430a06451f75f592610b8
+    tag: b8e9c3860b4434f130630504b91fcfadef6e8f4d
   create: false
   name: shoppingassistantservice
 
