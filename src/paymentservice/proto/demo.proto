@@ -174,6 +174,7 @@ message CurrencyConversionRequest {
 
 service PaymentService {
     rpc Charge(ChargeRequest) returns (ChargeResponse) {}
+    rpc Refund(RefundRequest) returns (RefundResponse) {}
 }
 
 message CreditCardInfo {
@@ -191,6 +192,16 @@ message ChargeRequest {
 
 message ChargeResponse {
     string transaction_id = 1;
+}
+
+message RefundRequest {
+    string transaction_id = 1;
+    Money amount = 2;
+    string idempotency_key = 3; // the key of the charge
+}
+
+message RefundResponse {
+    string refund_id = 1;
 }
 
 // -------------Email service-----------------

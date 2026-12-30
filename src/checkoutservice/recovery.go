@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"time"
 
@@ -33,9 +34,15 @@ const (
 	pendingKey = "checkout:pending"
 )
 
+// 決済済みの注文を配送できないとき、取り消して返金するまでの時間
+var refundAfter = time.Hour
+
 func resultKeyOf(key string) string { return "checkout:idempotency:" + key }
 func lockKeyOf(key string) string   { return "checkout:idempotency:lock:" + key }
 func draftKeyOf(key string) string  { return "checkout:idempotency:draft:" + key }
+
+// canceledKeyOf marks an order that must never be charged or shipped again.
+func canceledKeyOf(key string) string { return "checkout:idempotency:canceled:" + key }
 
 // pendingInfoKeyOf holds what the draft lacks to finish the order without the
 // customer. The card is never stored.
@@ -95,26 +102,27 @@ func (cs *checkoutService) discardPending(ctx context.Context, key string) error
 	return err
 }
 
-// chargeOnce charges the order unless an earlier attempt already did.
-func (cs *checkoutService) chargeOnce(ctx context.Context, key string, order *pb.OrderResult, card *pb.CreditCardInfo) error {
-	paid, err := cs.redisClient.HExists(ctx, pendingInfoKeyOf(key), "transaction_id").Result()
-	if err != nil {
-		return err
+// chargeOnce charges the order unless an earlier attempt already did, and
+// returns the transaction.
+func (cs *checkoutService) chargeOnce(ctx context.Context, key string, order *pb.OrderResult, card *pb.CreditCardInfo) (string, error) {
+	txID, err := cs.redisClient.HGet(ctx, pendingInfoKeyOf(key), "transaction_id").Result()
+	if err == nil {
+		return txID, nil
 	}
-	if paid {
-		return nil
+	if err != redis.Nil {
+		return "", err
 	}
 	// orderIDは試行ごとに変わりうるため、再試行でも変わらないキーを渡して二重決済を防ぐ
-	txID, err := cs.chargeCard(ctx, orderTotal(order), card, key)
+	txID, err = cs.chargeCard(ctx, orderTotal(order), card, key)
 	if err != nil {
-		return err
+		return "", err
 	}
 	log.Infof("payment went through (transaction_id: %s)", txID)
 	// 失敗しても、次の試行でpaymentserviceの記録から決済済みだと分かる
 	if err := cs.redisClient.HSet(ctx, pendingInfoKeyOf(key), "transaction_id", txID).Err(); err != nil {
 		log.Warnf("failed to record payment idempotency_key=%q: %v", key, err)
 	}
-	return nil
+	return txID, nil
 }
 
 // shipAndSave completes a paid order.
@@ -203,14 +211,26 @@ func (cs *checkoutService) recoverOrder(ctx context.Context, key string, now tim
 		return err
 	}
 	created, _ := strconv.ParseInt(info["created"], 10, 64)
-	if age := now.Sub(time.Unix(created, 0)); created > 0 && age >= stuckAfter {
+	var age time.Duration
+	if created > 0 {
+		age = now.Sub(time.Unix(created, 0))
+	}
+	if age >= stuckAfter {
 		log.Errorf("[recovery] order is stuck order_id=%q idempotency_key=%q age=%s paid=%t",
 			order.GetOrderId(), key, age.Round(time.Second), info["transaction_id"] != "")
 	}
 
+	// 取消を決めた後に止まった場合は、返金だけを続ける
+	if canceled, err := cs.isCanceled(ctx, key); err != nil {
+		return err
+	} else if canceled {
+		return cs.cancelOrder(ctx, key, order, info["transaction_id"])
+	}
+
 	// カードは保存していない。空のカードで呼ぶと、決済済みなら前回の結果が返り、
 	// 決済されていなければ拒否される
-	if err := cs.chargeOnce(ctx, key, order, &pb.CreditCardInfo{}); err != nil {
+	txID, err := cs.chargeOnce(ctx, key, order, &pb.CreditCardInfo{})
+	if err != nil {
 		if status.Code(err) == codes.InvalidArgument {
 			log.Warnf("[recovery] discarding unpaid order_id=%q idempotency_key=%q", order.GetOrderId(), key)
 			return cs.discardPending(ctx, key)
@@ -218,6 +238,11 @@ func (cs *checkoutService) recoverOrder(ctx context.Context, key string, now tim
 		return err
 	}
 	if _, err := cs.shipAndSave(ctx, key, order); err != nil {
+		// 配送できないまま期限を過ぎた。配送後に結果を保存できなかった場合 (Internal) は取り消さない
+		if status.Code(err) == codes.Unavailable && age >= refundAfter {
+			log.Errorf("[recovery] giving up order_id=%q idempotency_key=%q age=%s: %v", order.GetOrderId(), key, age.Round(time.Second), err)
+			return cs.cancelOrder(ctx, key, order, txID)
+		}
 		return err
 	}
 	log.Infof("[recovery] completed order_id=%q idempotency_key=%q", order.GetOrderId(), key)
@@ -236,6 +261,41 @@ func (cs *checkoutService) recoverOrder(ctx context.Context, key string, now tim
 		cs.sendConfirmationAsync(ctx, email, order)
 	}
 	return nil
+}
+
+func (cs *checkoutService) isCanceled(ctx context.Context, key string) (bool, error) {
+	n, err := cs.redisClient.Exists(ctx, canceledKeyOf(key)).Result()
+	return n > 0, err
+}
+
+// cancelOrder refunds a paid order. If it fails, the order stays pending and
+// recovery retries the refund, but never ships the order.
+func (cs *checkoutService) cancelOrder(ctx context.Context, key string, order *pb.OrderResult, txID string) error {
+	// 配送の応答待ちで時間を使い切っていても、返金する。2つの上限の合計は注文のロックより短い
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), orderCompletionTimeout)
+	defer cancel()
+
+	// 返金した注文を後から配送しないよう、返金より先に取消を記録する。
+	// 返金できない間に記録が消えないよう、期限も延ばす
+	if _, err := cs.redisClient.TxPipelined(ctx, func(p redis.Pipeliner) error {
+		p.Set(ctx, canceledKeyOf(key), order.GetOrderId(), pendingTTL)
+		p.HSet(ctx, pendingInfoKeyOf(key), "transaction_id", txID)
+		p.Expire(ctx, pendingInfoKeyOf(key), pendingTTL)
+		p.Expire(ctx, draftKeyOf(key), pendingTTL)
+		return nil
+	}); err != nil {
+		return err
+	}
+	resp, err := pb.NewPaymentServiceClient(cs.paymentSvcConn).Refund(ctx, &pb.RefundRequest{
+		TransactionId:  txID,
+		Amount:         orderTotal(order),
+		IdempotencyKey: key,
+	})
+	if err != nil {
+		return fmt.Errorf("could not refund order_id=%q: %w", order.GetOrderId(), err)
+	}
+	log.Warnf("[recovery] canceled and refunded order_id=%q idempotency_key=%q refund_id=%q", order.GetOrderId(), key, resp.GetRefundId())
+	return cs.discardPending(ctx, key)
 }
 
 func sameItems(a, b []*pb.CartItem) bool {

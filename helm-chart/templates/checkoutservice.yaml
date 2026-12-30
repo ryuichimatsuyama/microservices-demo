@@ -127,6 +127,10 @@ spec:
           {{- else }}
           value: "redis-checkout:6379"
           {{- end }}
+        {{- with .Values.checkoutService.refundAfter }}
+        - name: ORDER_REFUND_AFTER
+          value: {{ . | quote }}
+        {{- end }}
         - name: PORT
           value: "5050"
         - name: PRODUCT_CATALOG_SERVICE_ADDR

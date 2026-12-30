@@ -133,6 +133,12 @@ func main() {
 	}
 
 	log.Infof("connected to checkout redis: %s", redisOptions.Addr)
+	if v := os.Getenv("ORDER_REFUND_AFTER"); v != "" {
+		refundAfter, err = time.ParseDuration(v)
+		if err != nil || refundAfter <= 0 {
+			log.Fatalf("ORDER_REFUND_AFTER must be a positive duration: %q", v)
+		}
+	}
 	mustMapEnv(&svc.shippingSvcAddr, "SHIPPING_SERVICE_ADDR")
 	mustMapEnv(&svc.productCatalogSvcAddr, "PRODUCT_CATALOG_SERVICE_ADDR")
 	mustMapEnv(&svc.cartSvcAddr, "CART_SERVICE_ADDR")
@@ -400,6 +406,13 @@ func (cs *checkoutService) PlaceOrder(ctx context.Context, req *pb.PlaceOrderReq
 		return done, nil
 	}
 
+	// 取り消した注文は、同じキーでは再開しない。カート画面を開き直せば新しい注文になる
+	if canceled, err := cs.isCanceled(ctx, idempotencyKey); err != nil {
+		return nil, status.Errorf(codes.Internal, "failed to read idempotency state: %v", err)
+	} else if canceled {
+		return nil, status.Error(codes.InvalidArgument, "order was canceled and will be refunded")
+	}
+
 	// 前回の試行が決済以降で止まっていれば、同じ内容で続きから処理する。
 	// カートは空になっている可能性があるため、読み直さない
 	order, err := loadProto(ctx, cs.redisClient, draftKeyOf(idempotencyKey), &pb.OrderResult{})
@@ -422,7 +435,7 @@ func (cs *checkoutService) PlaceOrder(ctx context.Context, req *pb.PlaceOrderReq
 	workCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), orderCompletionTimeout)
 	defer cancel()
 
-	if err := cs.chargeOnce(workCtx, idempotencyKey, order, req.CreditCard); err != nil {
+	if _, err := cs.chargeOnce(workCtx, idempotencyKey, order, req.CreditCard); err != nil {
 		// カードの拒否は入力の誤りなので、サービスの障害(Internal)と区別して返す
 		if status.Code(err) == codes.InvalidArgument {
 			// 決済されていないので、入力を直した次の試行では注文を作り直す

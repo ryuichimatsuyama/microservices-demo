@@ -92,6 +92,8 @@ checkoutService:
     tag: dae82b9085fce2f682cd7facf89d6f7629e5f468
   create: true
   name: checkoutservice
+  # 決済済みの注文を配送できないとき、取り消して返金するまでの時間。空なら1時間
+  refundAfter: ""
   resources:
     requests:
       cpu: 100m

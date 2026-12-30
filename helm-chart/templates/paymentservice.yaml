@@ -211,6 +211,7 @@ spec:
     - operation:
         paths:
         - /hipstershop.PaymentService/Charge
+        - /hipstershop.PaymentService/Refund
         methods:
         - POST
         ports:

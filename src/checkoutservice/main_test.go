@@ -218,12 +218,16 @@ type shop struct {
 	mu       sync.Mutex
 	cart     []*pb.CartItem
 	charged  map[string]int64
+	refunded map[string]int64
 	shipped  int
 	failShip bool
+	hangShip bool
 	declined bool
+	noRefund bool
 	mailGate chan struct{} // emails wait until it is closed
 	mailed   chan string
 	onCharge func()
+	redis    *miniredis.Miniredis
 }
 
 func (s *shop) GetCart(context.Context, *pb.GetCartRequest) (*pb.Cart, error) {
@@ -259,9 +263,26 @@ func (s *shop) GetQuote(context.Context, *pb.GetQuoteRequest) (*pb.GetQuoteRespo
 	return &pb.GetQuoteResponse{CostUsd: &pb.Money{CurrencyCode: "USD", Units: 5}}, nil
 }
 
-func (s *shop) ShipOrder(context.Context, *pb.ShipOrderRequest) (*pb.ShipOrderResponse, error) {
+func (s *shop) Refund(_ context.Context, r *pb.RefundRequest) (*pb.RefundResponse, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.noRefund {
+		return nil, status.Error(codes.Unavailable, "refunds are down")
+	}
+	if r.GetTransactionId() != "tx" {
+		return nil, status.Error(codes.FailedPrecondition, "unknown transaction")
+	}
+	s.refunded[r.GetIdempotencyKey()] += r.GetAmount().GetUnits()
+	return &pb.RefundResponse{RefundId: "r1"}, nil
+}
+
+func (s *shop) ShipOrder(ctx context.Context, _ *pb.ShipOrderRequest) (*pb.ShipOrderResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.hangShip {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	if s.failShip {
 		return nil, status.Error(codes.Unavailable, "shipping is down")
 	}
@@ -299,6 +320,9 @@ func (s *shop) check(t *testing.T, resp *pb.PlaceOrderResponse) {
 	if s.shipped != 1 {
 		t.Errorf("shipped %d times, want 1", s.shipped)
 	}
+	if len(s.refunded) != 0 {
+		t.Errorf("refunds = %v, want none", s.refunded)
+	}
 	if len(s.cart) != 0 {
 		t.Error("cart was not emptied")
 	}
@@ -309,6 +333,8 @@ func newShop(t *testing.T) (*checkoutService, *shop) {
 	s := &shop{
 		cart:     []*pb.CartItem{{ProductId: "p1", Quantity: 1}},
 		charged:  map[string]int64{},
+		refunded: map[string]int64{},
+		redis:    miniredis.RunT(t),
 		mailGate: make(chan struct{}),
 		mailed:   make(chan string, 10),
 	}
@@ -332,7 +358,7 @@ func newShop(t *testing.T) (*checkoutService, *shop) {
 	}
 	t.Cleanup(func() { conn.Close() })
 	t.Cleanup(func() { close(s.mailGate) })
-	rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+	rdb := redis.NewClient(&redis.Options{Addr: s.redis.Addr()})
 	t.Cleanup(func() { rdb.Close() })
 
 	return &checkoutService{

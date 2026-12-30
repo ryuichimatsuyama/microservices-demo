@@ -17,6 +17,7 @@ const grpc = require('@grpc/grpc-js');
 const protoLoader = require('@grpc/proto-loader');
 
 const charge = require('./charge');
+const refund = require('./refund');
 
 const logger = require('./logger')
 const processedPayments = new Map();
@@ -198,6 +199,15 @@ class HipsterShopServer {
     }
   }
 
+  static async RefundServiceHandler(call, callback) {
+    try {
+      callback(null, await refund(redisClient, call.request));
+    } catch (err) {
+      logger.warn(`PaymentService#Refund failed: ${err}`);
+      callback(err);
+    }
+  }
+
   static CheckHandler(call, callback) {
     callback(null, { status: 'SERVING' });
   }
@@ -238,7 +248,8 @@ class HipsterShopServer {
     this.server.addService(
       hipsterShopPackage.PaymentService.service,
       {
-        charge: HipsterShopServer.ChargeServiceHandler.bind(this)
+        charge: HipsterShopServer.ChargeServiceHandler.bind(this),
+        refund: HipsterShopServer.RefundServiceHandler.bind(this)
       }
     );
 

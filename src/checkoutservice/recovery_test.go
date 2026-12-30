@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/redis/go-redis/v9"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -197,5 +199,134 @@ func TestParseRedisAddr(t *testing.T) {
 	}
 	if _, err := parseRedisAddr("rediss://:secret@example.com:6379/%zz"); err == nil || strings.Contains(err.Error(), "secret") {
 		t.Errorf("err = %v, want an error without the password", err)
+	}
+}
+
+// checkRefunded asserts that k1 was paid back in full once and never shipped.
+func (s *shop) checkRefunded(t *testing.T) {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.refunded) != 1 || s.refunded["k1"] != 15 || s.charged["k1"] != 15 {
+		t.Errorf("charges = %v, refunds = %v, want k1: 15 in both", s.charged, s.refunded)
+	}
+	if s.shipped != 0 {
+		t.Errorf("shipped %d times, want 0", s.shipped)
+	}
+}
+
+func TestRecoverRefundsOrderThatCannotShip(t *testing.T) {
+	cs, s := newShop(t)
+	ctx := context.Background()
+	stopAtShipping(t, cs, s)
+	s.set(func() { s.failShip = true })
+
+	cs.recoverPending(ctx, time.Now().Add(refundAfter-2*recoveryDelay))
+	if len(s.refunded) != 0 || pendingCount(t, cs) != 1 {
+		t.Fatal("gave up too early")
+	}
+	cs.recoverPending(ctx, time.Now().Add(refundAfter+recoveryDelay))
+	checkNothingPending(t, cs)
+
+	// Neither recovery nor the customer may revive the refunded order.
+	s.set(func() { s.failShip = false })
+	cs.recoverPending(ctx, time.Now().Add(2*refundAfter))
+	if _, err := cs.PlaceOrder(ctx, placeOrderRequest("k1")); status.Code(err) != codes.InvalidArgument {
+		t.Errorf("code = %v, want InvalidArgument", status.Code(err))
+	}
+	s.checkRefunded(t)
+	if len(s.cart) != 1 {
+		t.Error("cart was emptied, want it kept for a new order")
+	}
+	if _, err := cs.PlaceOrder(ctx, placeOrderRequest("k2")); err != nil {
+		t.Errorf("new order after the refund: %v", err)
+	}
+}
+
+func TestRecoverShipsAtTheLastMoment(t *testing.T) {
+	cs, s := newShop(t)
+	ctx := context.Background()
+	stopAtShipping(t, cs, s)
+
+	cs.recoverPending(ctx, time.Now().Add(2*refundAfter))
+	checkNothingPending(t, cs)
+	resp, err := cs.PlaceOrder(ctx, placeOrderRequest("k1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.check(t, resp)
+}
+
+// Once canceled, an order must not be shipped even if the refund takes days.
+func TestRecoverRetriesRefundWithoutShipping(t *testing.T) {
+	cs, s := newShop(t)
+	ctx := context.Background()
+	stopAtShipping(t, cs, s)
+	s.set(func() { s.failShip = true; s.noRefund = true })
+	now := time.Now().Add(refundAfter + recoveryDelay)
+	cs.recoverPending(ctx, now)
+
+	s.set(func() { s.failShip = false })
+	if _, err := cs.PlaceOrder(ctx, placeOrderRequest("k1")); status.Code(err) != codes.InvalidArgument {
+		t.Errorf("code = %v, want InvalidArgument", status.Code(err))
+	}
+	for range 2 {
+		now = now.Add(pendingTTL * 3 / 4)
+		s.redis.FastForward(pendingTTL * 3 / 4)
+		cs.recoverPending(ctx, now)
+	}
+	if n := pendingCount(t, cs); n != 1 {
+		t.Fatalf("%d orders are pending, want 1", n)
+	}
+
+	s.set(func() { s.noRefund = false })
+	cs.recoverPending(ctx, now.Add(2*recoveryDelay))
+	checkNothingPending(t, cs)
+	s.checkRefunded(t)
+}
+
+// A shipping service that hangs uses up the time of the attempt.
+func TestRecoverRefundsWhenShippingHangs(t *testing.T) {
+	cs, s := newShop(t)
+	stopAtShipping(t, cs, s)
+	defer func(d time.Duration) { orderCompletionTimeout = d }(orderCompletionTimeout)
+	orderCompletionTimeout = 500 * time.Millisecond
+	s.set(func() { s.hangShip = true })
+
+	cs.recoverPending(context.Background(), time.Now().Add(refundAfter+recoveryDelay))
+	checkNothingPending(t, cs)
+	s.checkRefunded(t)
+}
+
+// failFirstSave makes the first attempt to save the result of k1 fail.
+type failFirstSave struct{ failed bool }
+
+func (h *failFirstSave) DialHook(next redis.DialHook) redis.DialHook          { return next }
+func (h *failFirstSave) ProcessHook(next redis.ProcessHook) redis.ProcessHook { return next }
+func (h *failFirstSave) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return func(ctx context.Context, cmds []redis.Cmder) error {
+		for _, cmd := range cmds {
+			if args := cmd.Args(); !h.failed && len(args) > 1 && args[0] == "set" && args[1] == resultKeyOf("k1") {
+				h.failed = true
+				return errors.New("redis is down")
+			}
+		}
+		return next(ctx, cmds)
+	}
+}
+
+// The parcel is on its way, but the result could not be saved.
+func TestRecoverDoesNotRefundShippedOrder(t *testing.T) {
+	cs, s := newShop(t)
+	stopAtShipping(t, cs, s)
+	hook := &failFirstSave{}
+	cs.redisClient.AddHook(hook)
+
+	cs.recoverPending(context.Background(), time.Now().Add(refundAfter+recoveryDelay))
+	if !hook.failed || s.shipped != 1 {
+		t.Fatalf("failed=%v shipped=%d, want a shipped order that was not saved", hook.failed, s.shipped)
+	}
+	if len(s.refunded) != 0 || pendingCount(t, cs) != 1 {
+		t.Errorf("refunds=%v pending=%d, want no refund and another attempt", s.refunded, pendingCount(t, cs))
 	}
 }
