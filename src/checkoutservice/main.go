@@ -19,7 +19,9 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"cloud.google.com/go/profiler"
@@ -95,7 +97,8 @@ type checkoutService struct {
 }
 
 func main() {
-	ctx := context.Background()
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer stop()
 	if os.Getenv("ENABLE_TRACING") == "1" {
 		log.Info("Tracing enabled.")
 		initTracing()
@@ -175,8 +178,10 @@ func main() {
 	healthpb.RegisterHealthServer(srv, healthcheck)
 	go svc.recoverLoop(ctx)
 	log.Infof("starting to listen on tcp: %q", lis.Addr().String())
-	err = srv.Serve(lis)
-	log.Fatal(err)
+	if err := serveUntilStopped(ctx, srv, lis, drainDelay, drainTimeout); err != nil {
+		log.Fatal(err)
+	}
+	log.Info("stopped")
 }
 
 // parseRedisAddr accepts "host:port", or a URL such as "rediss://:password@host:port"

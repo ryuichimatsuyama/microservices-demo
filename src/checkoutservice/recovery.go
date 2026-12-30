@@ -205,7 +205,8 @@ func (cs *checkoutService) recoverLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			cs.recoverPending(ctx, time.Now())
+			// 停止の合図では、処理中の注文を途中で打ち切らない
+			cs.recoverPending(context.WithoutCancel(ctx), time.Now())
 		}
 	}
 }

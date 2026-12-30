@@ -371,8 +371,8 @@ func (fe *frontendServer) placeOrderHandler(w http.ResponseWriter, r *http.Reque
 
 	idempotencyKey := orderIdempotencyKey(sessionID(r), r.FormValue("idempotency_key"))
 
-	order, err := pb.NewCheckoutServiceClient(fe.checkoutSvcConn).
-		PlaceOrder(r.Context(), &pb.PlaceOrderRequest{
+	order, err := placeOrder(r.Context(), log, pb.NewCheckoutServiceClient(fe.checkoutSvcConn),
+		&pb.PlaceOrderRequest{
 			Email: payload.Email,
 			CreditCard: &pb.CreditCardInfo{
 				CreditCardNumber:          payload.CcNumber,

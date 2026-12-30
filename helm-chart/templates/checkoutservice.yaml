@@ -83,9 +83,13 @@ spec:
 
   template:
     metadata:
+      annotations:
+        # 停止時に、処理中の注文が終わる前に通信を切らない (shutdown.goの待ち時間の合計15秒より長くする)
+        proxy.istio.io/config: '{"terminationDrainDuration": "20s"}'
       labels:
         app: {{ .Values.checkoutService.name }}
     spec:
+      terminationGracePeriodSeconds: 40
       {{- if .Values.serviceAccounts.create }}
       serviceAccountName: {{ .Values.checkoutService.name }}
       {{- else }}
