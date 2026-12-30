@@ -286,6 +286,10 @@ func (cs *checkoutService) PlaceOrder(ctx context.Context, req *pb.PlaceOrderReq
 		)
 	}
 
+	idempotencyKey, err := cs.keyToProcess(ctx, idempotencyKey, req.UserId)
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "failed to look up unfinished order: %v", err)
+	}
 	resultKey := resultKeyOf(idempotencyKey)
 
 	// ① すでに処理済みなら保存済みresponseを返す

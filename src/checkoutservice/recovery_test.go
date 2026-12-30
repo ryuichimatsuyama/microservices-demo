@@ -348,3 +348,103 @@ func TestRecoverDoesNotShipTwice(t *testing.T) {
 	}
 	s.check(t, resp)
 }
+
+// The customer reopened the cart page, which gives the order a new key, while
+// the first order was still unfinished.
+func TestPlaceOrderFromReopenedCartContinuesUnfinishedOrder(t *testing.T) {
+	cs, s := newShop(t)
+	ctx := context.Background()
+	stopAtShipping(t, cs, s)
+
+	resp, err := cs.PlaceOrder(ctx, placeOrderRequest("k2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.check(t, resp)
+	checkNothingPending(t, cs)
+	// The cart is empty by now, but pressing again must still show the order.
+	for _, key := range []string{"k1", "k2"} {
+		again, err := cs.PlaceOrder(ctx, placeOrderRequest(key))
+		if err != nil {
+			t.Fatalf("%s: %v", key, err)
+		}
+		if again.GetOrder().GetOrderId() != resp.GetOrder().GetOrderId() {
+			t.Errorf("%s returned a different order", key)
+		}
+	}
+	s.check(t, resp)
+}
+
+// Recovery may finish the first order after the second one has failed, too.
+func TestReopenedCartFailsAndRecovers(t *testing.T) {
+	cs, s := newShop(t)
+	ctx := context.Background()
+	stopAtShipping(t, cs, s)
+	s.set(func() { s.failShip = true })
+	if _, err := cs.PlaceOrder(ctx, placeOrderRequest("k2")); status.Code(err) != codes.Unavailable {
+		t.Fatalf("code = %v, want Unavailable", status.Code(err))
+	}
+	s.set(func() { s.failShip = false })
+
+	cs.recoverPending(ctx, time.Now().Add(2*recoveryDelay))
+	checkNothingPending(t, cs)
+	resp, err := cs.PlaceOrder(ctx, placeOrderRequest("k2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.check(t, resp)
+}
+
+// Only the same customer with the same items continues an unfinished order.
+func TestPlaceOrderKeepsDifferentOrdersApart(t *testing.T) {
+	for name, change := range map[string]func(*shop, *pb.PlaceOrderRequest){
+		"other items":    func(s *shop, _ *pb.PlaceOrderRequest) { s.cart = []*pb.CartItem{{ProductId: "p1", Quantity: 2}} },
+		"other customer": func(_ *shop, r *pb.PlaceOrderRequest) { r.UserId = "u2" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			cs, s := newShop(t)
+			stopAtShipping(t, cs, s)
+			req := placeOrderRequest("k2")
+			s.set(func() { change(s, req) })
+			if _, err := cs.PlaceOrder(context.Background(), req); err != nil {
+				t.Fatal(err)
+			}
+			if len(s.charged) != 2 || pendingCount(t, cs) != 1 {
+				t.Errorf("charges = %v, pending = %d, want a second order", s.charged, pendingCount(t, cs))
+			}
+		})
+	}
+}
+
+// Requests without a customer ID may come from different people.
+func TestPlaceOrderWithoutCustomerIDIsNotContinued(t *testing.T) {
+	cs, s := newShop(t)
+	s.failShip = true
+	for _, key := range []string{"k1", "k2"} {
+		req := placeOrderRequest(key)
+		req.UserId = ""
+		if _, err := cs.PlaceOrder(context.Background(), req); status.Code(err) != codes.Unavailable {
+			t.Fatalf("code = %v, want Unavailable", status.Code(err))
+		}
+	}
+	if len(s.charged) != 2 {
+		t.Errorf("charges = %v, want two orders", s.charged)
+	}
+}
+
+// A canceled order is being refunded, so the customer has to pay for a new one.
+func TestReopenedCartAfterCancellationIsNewOrder(t *testing.T) {
+	cs, s := newShop(t)
+	ctx := context.Background()
+	stopAtShipping(t, cs, s)
+	s.set(func() { s.failShip = true; s.noRefund = true })
+	cs.recoverPending(ctx, time.Now().Add(refundAfter+recoveryDelay))
+	s.set(func() { s.failShip = false })
+
+	if _, err := cs.PlaceOrder(ctx, placeOrderRequest("k2")); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.charged) != 2 || s.shipped != 1 {
+		t.Errorf("charges = %v, shipped = %d, want a new order", s.charged, s.shipped)
+	}
+}

@@ -44,6 +44,12 @@ func draftKeyOf(key string) string  { return "checkout:idempotency:draft:" + key
 // canceledKeyOf marks an order that must never be charged or shipped again.
 func canceledKeyOf(key string) string { return "checkout:idempotency:canceled:" + key }
 
+// lastOrderKeyOf holds the key of the latest order that the user tried to pay for.
+func lastOrderKeyOf(userID string) string { return "checkout:user:last-order:" + userID }
+
+// continuedKeyOf holds the key of the earlier order that this one continues.
+func continuedKeyOf(key string) string { return "checkout:idempotency:continues:" + key }
+
 // pendingInfoKeyOf holds what the draft lacks to finish the order without the
 // customer. The card is never stored.
 func pendingInfoKeyOf(key string) string { return "checkout:idempotency:pending:" + key }
@@ -83,10 +89,52 @@ func (cs *checkoutService) savePending(ctx context.Context, key string, order *p
 		p.HSet(ctx, pendingInfoKeyOf(key), "user_id", userID, "email", email)
 		p.HSetNX(ctx, pendingInfoKeyOf(key), "created", now.Unix())
 		p.Expire(ctx, pendingInfoKeyOf(key), pendingTTL)
+		if userID != "" {
+			p.Set(ctx, lastOrderKeyOf(userID), key, pendingTTL)
+		}
 		p.ZAdd(ctx, pendingKey, redis.Z{Score: float64(now.Add(recoveryDelay).Unix()), Member: key})
 		return nil
 	})
 	return err
+}
+
+// keyToProcess returns the key of the unfinished order that the request repeats, or
+// else its own key. Reopening the cart page gives the order a new key, but if the
+// earlier one was paid, a second order would charge the customer twice.
+func (cs *checkoutService) keyToProcess(ctx context.Context, key, userID string) (string, error) {
+	if userID == "" {
+		return key, nil
+	}
+	keys, err := cs.redisClient.MGet(ctx, continuedKeyOf(key), lastOrderKeyOf(userID)).Result()
+	if err != nil {
+		return "", err
+	}
+	// 前回の押下で引き継いでいれば、注文が完了してカートが空になった後も同じ結果を返す
+	if earlier, ok := keys[0].(string); ok {
+		return earlier, nil
+	}
+	last, ok := keys[1].(string)
+	if !ok || last == key {
+		return key, nil
+	}
+
+	if known, err := cs.redisClient.Exists(ctx, resultKeyOf(key), draftKeyOf(key), canceledKeyOf(key)).Result(); err != nil || known > 0 {
+		return key, err
+	}
+	unfinished, err := loadProto(ctx, cs.redisClient, draftKeyOf(last), &pb.OrderResult{})
+	if err != nil || unfinished == nil {
+		return key, err
+	}
+	// 返金する注文は引き継がない
+	if canceled, err := cs.isCanceled(ctx, last); err != nil || canceled {
+		return key, err
+	}
+	cart, err := cs.getUserCart(ctx, userID)
+	if err != nil || !sameItems(cart, cartItemsOf(unfinished)) {
+		return key, err
+	}
+	log.Infof("[PlaceOrder] continuing order_id=%q idempotency_key=%q instead of %q", unfinished.GetOrderId(), last, key)
+	return last, cs.redisClient.Set(ctx, continuedKeyOf(key), last, pendingTTL).Err()
 }
 
 func removePending(ctx context.Context, p redis.Pipeliner, key string) {
