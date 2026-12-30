@@ -1,6 +1,35 @@
 {{- if and .Values.checkoutService.create .Values.argoRollouts.enabled }}
 {{- /* destination_service_nameで、新しい版(canary)に届いたリクエストだけに絞る */}}
 {{- $scope := printf "reporter:source,destination_service_name:%s-canary,request_protocol:grpc,kube_namespace:%s" .Values.checkoutService.name .Release.Namespace }}
+# checkout-availabilityの前に、判定に必要なリクエストが新しい版に届くのを待つ。
+# 1回でも足りれば次へ進む。最大5分待っても足りない場合やデータがない場合は、
+# InconclusiveとしてRolloutを一時停止させる。
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: checkout-traffic
+  namespace: {{ .Release.Namespace }}
+
+spec:
+  metrics:
+    - name: canary-requests
+      interval: 30s
+      count: 11
+      consecutiveSuccessLimit: 1
+      inconclusiveLimit: 10
+      successCondition: "!isNil(result) && default(result, 0) >= 3"
+      failureCondition: "false"
+
+      provider:
+        datadog:
+          apiVersion: v2
+          secretRef:
+            name: datadog
+            namespaced: false
+          interval: 10m
+          aggregator: sum
+          query: "sum:istio.mesh.request.count{ {{- $scope }}}.as_count()"
+---
 apiVersion: argoproj.io/v1alpha1
 kind: AnalysisTemplate
 metadata:
@@ -27,8 +56,9 @@ spec:
           secretRef:
             name: datadog
             namespaced: false
-          # 直近5分の合計。Rolloutの待機時間(5m)に合わせる
-          interval: 5m
+          # 直近10分の合計。待機(5m)とcheckout-traffic(最大5m)の間の失敗を漏らさない。
+          # 前のリリースから10分以内に始めると、その分も数える
+          interval: 10m
           aggregator: sum
           queries:
             good: "sum:istio.mesh.request.count{ {{- $scope }},grpc_response_status:0}.as_count()"
@@ -37,22 +67,4 @@ spec:
             rejected: "sum:istio.mesh.request.count{ {{- $scope }},grpc_response_status:3}.as_count()"
           # 該当するリクエストがないと時系列が存在しないため、0として扱う
           formula: "default_zero(total) - default_zero(good) - default_zero(rejected)"
-
-    # 判定に必要なリクエストが新しい版に届いているか。
-    # 足りない場合やデータがない場合は、InconclusiveとしてRolloutを一時停止させる。
-    - name: canary-requests
-      interval: 30s
-      count: 3
-      successCondition: "!isNil(result) && default(result, 0) >= 3"
-      failureCondition: "false"
-
-      provider:
-        datadog:
-          apiVersion: v2
-          secretRef:
-            name: datadog
-            namespaced: false
-          interval: 5m
-          aggregator: sum
-          query: "sum:istio.mesh.request.count{ {{- $scope }}}.as_count()"
 {{- end }}

@@ -61,10 +61,16 @@ spec:
             duration: 5m
         - analysis:
             templates:
+              - templateName: checkout-traffic
+        - analysis:
+            templates:
               - templateName: checkout-availability
         - setWeight: 50
         - pause:
             duration: 5m
+        - analysis:
+            templates:
+              - templateName: checkout-traffic
         - analysis:
             templates:
               - templateName: checkout-availability
