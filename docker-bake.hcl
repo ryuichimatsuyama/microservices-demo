@@ -76,6 +76,8 @@ target "productcatalogservice" {
 target "currencyservice" {
   context = "./src/currencyservice"
   dockerfile = "Dockerfile"
+  # キャッシュが残るとapk upgradeが実行されず、OSの脆弱性の修正が入らない
+  no-cache-filter = ["final"]
   tags = ["ghcr.io/ryuichimatsuyama/currencyservice:${TAG}"]
 
   cache-from = [
@@ -163,6 +165,8 @@ target "checkoutservice" {
 target "recommendationservice" {
   context = "./src/recommendationservice"
   dockerfile = "Dockerfile"
+  # キャッシュが残るとapk upgradeが実行されず、OSの脆弱性の修正が入らない
+  no-cache-filter = ["final"]
   tags = ["ghcr.io/ryuichimatsuyama/recommendationservice:${TAG}"]
 
   cache-from = [
