@@ -330,3 +330,21 @@ func TestRecoverDoesNotRefundShippedOrder(t *testing.T) {
 		t.Errorf("refunds=%v pending=%d, want no refund and another attempt", s.refunded, pendingCount(t, cs))
 	}
 }
+
+func TestRecoverDoesNotShipTwice(t *testing.T) {
+	cs, s := newShop(t)
+	ctx := context.Background()
+	s.set(func() { s.loseShip = true })
+	if _, err := cs.PlaceOrder(ctx, placeOrderRequest("k1")); status.Code(err) != codes.Unavailable {
+		t.Fatalf("code = %v, want Unavailable", status.Code(err))
+	}
+	s.set(func() { s.loseShip = false })
+
+	cs.recoverPending(ctx, time.Now().Add(2*recoveryDelay))
+	checkNothingPending(t, cs)
+	resp, err := cs.PlaceOrder(ctx, placeOrderRequest("k1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.check(t, resp)
+}

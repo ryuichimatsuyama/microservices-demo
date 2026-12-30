@@ -128,7 +128,7 @@ func (cs *checkoutService) chargeOnce(ctx context.Context, key string, order *pb
 // shipAndSave completes a paid order.
 func (cs *checkoutService) shipAndSave(ctx context.Context, key string, order *pb.OrderResult) (*pb.PlaceOrderResponse, error) {
 	var err error
-	order.ShippingTrackingId, err = cs.shipOrder(ctx, order.GetShippingAddress(), cartItemsOf(order))
+	order.ShippingTrackingId, err = cs.shipOrder(ctx, order.GetShippingAddress(), cartItemsOf(order), key)
 	if err != nil {
 		return nil, status.Errorf(codes.Unavailable, "shipping error: %+v", err)
 	}

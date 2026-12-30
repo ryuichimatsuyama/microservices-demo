@@ -140,11 +140,17 @@ func (s *server) GetQuote(ctx context.Context, in *pb.GetQuoteRequest) (*pb.GetQ
 // ShipOrder mocks that the requested items will be shipped.
 // It supplies a tracking ID for notional lookup of shipment delivery status.
 func (s *server) ShipOrder(ctx context.Context, in *pb.ShipOrderRequest) (*pb.ShipOrderResponse, error) {
-	log.Info("[ShipOrder] received request")
+	log.Infof("[ShipOrder] received request idempotency_key=%q", in.GetIdempotencyKey())
 	defer log.Info("[ShipOrder] completed request")
 	// 1. Create a Tracking ID
 	baseAddress := fmt.Sprintf("%s, %s, %s", in.Address.StreetAddress, in.Address.City, in.Address.State)
-	id := CreateTrackingId(baseAddress)
+	var id string
+	if key := in.GetIdempotencyKey(); key != "" {
+		id = TrackingIdForKey(baseAddress, key)
+	} else {
+		id = CreateTrackingId(baseAddress)
+	}
+	log.Infof("[ShipOrder] shipped idempotency_key=%q tracking_id=%q", in.GetIdempotencyKey(), id)
 
 	// 2. Generate a response.
 	return &pb.ShipOrderResponse{

@@ -215,19 +215,21 @@ type shop struct {
 	pb.UnimplementedShippingServiceServer
 	pb.UnimplementedEmailServiceServer
 
-	mu       sync.Mutex
-	cart     []*pb.CartItem
-	charged  map[string]int64
-	refunded map[string]int64
-	shipped  int
-	failShip bool
-	hangShip bool
-	declined bool
-	noRefund bool
-	mailGate chan struct{} // emails wait until it is closed
-	mailed   chan string
-	onCharge func()
-	redis    *miniredis.Miniredis
+	mu          sync.Mutex
+	cart        []*pb.CartItem
+	charged     map[string]int64
+	refunded    map[string]int64
+	shipped     int
+	failShip    bool
+	loseShip    bool // shipped, but the caller never learns about it
+	shippedKeys map[string]bool
+	hangShip    bool
+	declined    bool
+	noRefund    bool
+	mailGate    chan struct{} // emails wait until it is closed
+	mailed      chan string
+	onCharge    func()
+	redis       *miniredis.Miniredis
 }
 
 func (s *shop) GetCart(context.Context, *pb.GetCartRequest) (*pb.Cart, error) {
@@ -276,7 +278,7 @@ func (s *shop) Refund(_ context.Context, r *pb.RefundRequest) (*pb.RefundRespons
 	return &pb.RefundResponse{RefundId: "r1"}, nil
 }
 
-func (s *shop) ShipOrder(ctx context.Context, _ *pb.ShipOrderRequest) (*pb.ShipOrderResponse, error) {
+func (s *shop) ShipOrder(ctx context.Context, r *pb.ShipOrderRequest) (*pb.ShipOrderResponse, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.hangShip {
@@ -286,7 +288,13 @@ func (s *shop) ShipOrder(ctx context.Context, _ *pb.ShipOrderRequest) (*pb.ShipO
 	if s.failShip {
 		return nil, status.Error(codes.Unavailable, "shipping is down")
 	}
-	s.shipped++
+	if key := r.GetIdempotencyKey(); key == "" || !s.shippedKeys[key] {
+		s.shipped++
+		s.shippedKeys[key] = true
+	}
+	if s.loseShip {
+		return nil, status.Error(codes.Unavailable, "the response was lost")
+	}
 	return &pb.ShipOrderResponse{TrackingId: "t1"}, nil
 }
 
@@ -331,12 +339,13 @@ func (s *shop) check(t *testing.T, resp *pb.PlaceOrderResponse) {
 func newShop(t *testing.T) (*checkoutService, *shop) {
 	t.Helper()
 	s := &shop{
-		cart:     []*pb.CartItem{{ProductId: "p1", Quantity: 1}},
-		charged:  map[string]int64{},
-		refunded: map[string]int64{},
-		redis:    miniredis.RunT(t),
-		mailGate: make(chan struct{}),
-		mailed:   make(chan string, 10),
+		cart:        []*pb.CartItem{{ProductId: "p1", Quantity: 1}},
+		charged:     map[string]int64{},
+		refunded:    map[string]int64{},
+		shippedKeys: map[string]bool{},
+		redis:       miniredis.RunT(t),
+		mailGate:    make(chan struct{}),
+		mailed:      make(chan string, 10),
 	}
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

@@ -121,6 +121,7 @@ message GetQuoteResponse {
 message ShipOrderRequest {
     Address address = 1;
     repeated CartItem items = 2;
+    string idempotency_key = 3; // the same key always means the same shipment
 }
 
 message ShipOrderResponse {
