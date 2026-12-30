@@ -89,7 +89,7 @@ checkoutService:
   replicas: 2
   image:
     repository: "checkoutservice"
-    tag: 1742a4bd8e3020328fc4b90c0d4907e93b104445
+    tag: ac54e4682274fec3a0ae1b5ce25e75fcc0406381
   create: true
   name: checkoutservice
   # 決済済みの注文を配送できないとき、取り消して返金するまでの時間。空なら1時間
@@ -131,7 +131,7 @@ currencyService:
 emailService:
   image:
     repository: "emailservice"
-    tag: b3631cd8ed50635590d430a06451f75f592610b8
+    tag: ac54e4682274fec3a0ae1b5ce25e75fcc0406381
   create: true
   name: emailservice
   resources:
@@ -149,7 +149,7 @@ frontend:
     latencyThresholdMs: "500.0"
   image:
     repository: "frontend"
-    tag: 1742a4bd8e3020328fc4b90c0d4907e93b104445
+    tag: ac54e4682274fec3a0ae1b5ce25e75fcc0406381
   create: true
   name: frontend
   externalService: true
