@@ -100,6 +100,8 @@ checkoutService:
       cpu: 200m
       memory: 128Mi
 checkoutRedis:
+  # 接続先のURL (キーはurl) を持つSecretの名前。指定すると、クラスタ内のRedisを作らずに使う
+  existingSecret: ""
   image:
     repository: redis
     tag: "7-alpine"
@@ -198,6 +200,8 @@ paymentService:
       cpu: 200m
       memory: 256Mi
 paymentRedis:
+  # 接続先のURL (キーはurl) を持つSecretの名前。指定すると、クラスタ内のRedisを作らずに使う
+  existingSecret: ""
   image:
     repository: redis
     tag: "7-alpine"

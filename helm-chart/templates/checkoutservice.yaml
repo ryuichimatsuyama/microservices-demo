@@ -119,7 +119,14 @@ spec:
             service: ""
         env:
         - name: CHECKOUT_REDIS_ADDR
+          {{- if .Values.checkoutRedis.existingSecret }}
+          valueFrom:
+            secretKeyRef:
+              name: {{ .Values.checkoutRedis.existingSecret }}
+              key: url
+          {{- else }}
           value: "redis-checkout:6379"
+          {{- end }}
         - name: PORT
           value: "5050"
         - name: PRODUCT_CATALOG_SERVICE_ADDR
@@ -278,6 +285,7 @@ spec:
         ports:
         - "5050"
 {{- end }}
+{{- if not .Values.checkoutRedis.existingSecret }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -315,4 +323,5 @@ spec:
     - name: redis
       port: {{ .Values.checkoutRedis.port }}
       targetPort: redis
+{{- end }}
 {{- end }}

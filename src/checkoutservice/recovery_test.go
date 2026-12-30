@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -182,5 +183,19 @@ func TestPlaceOrderLeavesNothingPending(t *testing.T) {
 			t.Fatalf("declined=%v: err = %v", declined, err)
 		}
 		checkNothingPending(t, cs)
+	}
+}
+
+func TestParseRedisAddr(t *testing.T) {
+	plain, err := parseRedisAddr("redis-checkout:6379")
+	if err != nil || plain.Addr != "redis-checkout:6379" || plain.TLSConfig != nil {
+		t.Errorf("plain address: %+v, %v", plain, err)
+	}
+	tls, err := parseRedisAddr("rediss://:secret@example.com:6379")
+	if err != nil || tls.Addr != "example.com:6379" || tls.Password != "secret" || tls.TLSConfig == nil {
+		t.Errorf("TLS URL was not parsed (err: %v)", err)
+	}
+	if _, err := parseRedisAddr("rediss://:secret@example.com:6379/%zz"); err == nil || strings.Contains(err.Error(), "secret") {
+		t.Errorf("err = %v, want an error without the password", err)
 	}
 }

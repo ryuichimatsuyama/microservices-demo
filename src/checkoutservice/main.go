@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"strings"
 	"time"
 
 	"cloud.google.com/go/profiler"
@@ -121,15 +122,17 @@ func main() {
 		log.Fatal("CHECKOUT_REDIS_ADDR is required")
 	}
 
-	svc.redisClient = redis.NewClient(&redis.Options{
-		Addr: redisAddr,
-	})
+	redisOptions, err := parseRedisAddr(redisAddr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	svc.redisClient = redis.NewClient(redisOptions)
 
 	if err := svc.redisClient.Ping(ctx).Err(); err != nil {
 		log.Fatalf("failed to connect to checkout redis: %v", err)
 	}
 
-	log.Infof("connected to checkout redis: %s", redisAddr)
+	log.Infof("connected to checkout redis: %s", redisOptions.Addr)
 	mustMapEnv(&svc.shippingSvcAddr, "SHIPPING_SERVICE_ADDR")
 	mustMapEnv(&svc.productCatalogSvcAddr, "PRODUCT_CATALOG_SERVICE_ADDR")
 	mustMapEnv(&svc.cartSvcAddr, "CART_SERVICE_ADDR")
@@ -168,6 +171,20 @@ func main() {
 	log.Infof("starting to listen on tcp: %q", lis.Addr().String())
 	err = srv.Serve(lis)
 	log.Fatal(err)
+}
+
+// parseRedisAddr accepts "host:port", or a URL such as "rediss://:password@host:port"
+// for TLS and authentication.
+func parseRedisAddr(addr string) (*redis.Options, error) {
+	if !strings.Contains(addr, "://") {
+		return &redis.Options{Addr: addr}, nil
+	}
+	opts, err := redis.ParseURL(addr)
+	if err != nil {
+		// 元のエラーは、パスワードを含むURLを表示することがある
+		return nil, errors.New("CHECKOUT_REDIS_ADDR is not a valid Redis URL")
+	}
+	return opts, nil
 }
 
 func initStats() {

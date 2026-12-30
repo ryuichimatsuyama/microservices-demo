@@ -96,7 +96,14 @@ spec:
             k8s.pod.name=$(POD_NAME),
             k8s.pod.uid=$(POD_UID)
         - name: REDIS_ADDR
+          {{- if .Values.paymentRedis.existingSecret }}
+          valueFrom:
+            secretKeyRef:
+              name: {{ .Values.paymentRedis.existingSecret }}
+              key: url
+          {{- else }}
           value: "redis://redis-payment:6379"
+          {{- end }}
         - name: PORT
           value: "50051"
         {{- if .Values.opentelemetryCollector.create }}
@@ -209,6 +216,7 @@ spec:
         ports:
         - "50051"
 {{- end }}
+{{- if not .Values.paymentRedis.existingSecret }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -246,4 +254,5 @@ spec:
     - name: redis
       port: {{ .Values.paymentRedis.port }}
       targetPort: redis
+{{- end }}
 {{- end }}
