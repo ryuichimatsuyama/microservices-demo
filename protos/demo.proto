@@ -211,6 +211,8 @@ message RefundResponse {
 
 service EmailService {
     rpc SendOrderConfirmation(SendOrderConfirmationRequest) returns (Empty) {}
+    // Tells the customer that a paid order was canceled and refunded.
+    rpc SendOrderCancellation(SendOrderCancellationRequest) returns (Empty) {}
 }
 
 message OrderItem {
@@ -229,6 +231,12 @@ message OrderResult {
 message SendOrderConfirmationRequest {
     string email = 1;
     OrderResult order = 2;
+}
+
+message SendOrderCancellationRequest {
+    string email = 1;
+    OrderResult order = 2;
+    string refund_id = 3;
 }
 
 

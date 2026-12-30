@@ -29,6 +29,7 @@ import (
 	"github.com/pkg/errors"
 	"github.com/redis/go-redis/v9"
 	"github.com/sirupsen/logrus"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -419,7 +420,7 @@ func (cs *checkoutService) PlaceOrder(ctx context.Context, req *pb.PlaceOrderReq
 	if canceled, err := cs.isCanceled(ctx, idempotencyKey); err != nil {
 		return nil, status.Errorf(codes.Internal, "failed to read idempotency state: %v", err)
 	} else if canceled {
-		return nil, status.Error(codes.InvalidArgument, "order was canceled and will be refunded")
+		return nil, orderCanceledError()
 	}
 
 	// 前回の試行が決済以降で止まっていれば、同じ内容で続きから処理する。
@@ -639,6 +640,15 @@ func (cs *checkoutService) chargeCard(ctx context.Context, amount *pb.Money, pay
 		return "", fmt.Errorf("could not charge the card: %w", err)
 	}
 	return paymentResp.GetTransactionId(), nil
+}
+
+// orderCanceledError lets the frontend tell a canceled order from a rejected card.
+func orderCanceledError() error {
+	st := status.New(codes.InvalidArgument, "order was canceled and will be refunded")
+	if detailed, err := st.WithDetails(&errdetails.ErrorInfo{Reason: "ORDER_CANCELED", Domain: "checkoutservice"}); err == nil {
+		st = detailed
+	}
+	return st.Err()
 }
 
 func (cs *checkoutService) sendOrderConfirmation(ctx context.Context, email string, order *pb.OrderResult) error {

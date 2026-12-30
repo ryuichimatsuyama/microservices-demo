@@ -210,6 +210,9 @@ func TestPlaceOrderPaymentErrorCodes(t *testing.T) {
 // shop keeps state across attempts like the real services: an emptied cart
 // stays empty, and a repeated payment key is charged only once.
 type shop struct {
+	failNotice bool
+	notices    []*pb.SendOrderCancellationRequest
+
 	pb.UnimplementedCartServiceServer
 	pb.UnimplementedPaymentServiceServer
 	pb.UnimplementedShippingServiceServer
@@ -304,6 +307,16 @@ func (s *shop) SendOrderConfirmation(ctx context.Context, r *pb.SendOrderConfirm
 	case <-s.mailGate:
 	case <-ctx.Done():
 	}
+	return &pb.Empty{}, nil
+}
+
+func (s *shop) SendOrderCancellation(_ context.Context, r *pb.SendOrderCancellationRequest) (*pb.Empty, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failNotice {
+		return nil, status.Error(codes.Unavailable, "email down")
+	}
+	s.notices = append(s.notices, r)
 	return &pb.Empty{}, nil
 }
 

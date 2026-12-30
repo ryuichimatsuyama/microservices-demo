@@ -33,6 +33,7 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -324,6 +325,18 @@ func (fe *frontendServer) viewCartHandler(w http.ResponseWriter, r *http.Request
 
 var errOrderRejected = stderrors.New("We could not place this order. Please check your cart and card details, then try again. We accept VISA and MasterCard.")
 
+// 配送できずに取り消した注文を、もう一度送ったとき
+var errOrderCanceled = stderrors.New("We canceled this order because we could not ship it. Your payment is being refunded in full, and we will email you. To order again, please open your cart again.")
+
+func isOrderCanceled(err error) bool {
+	for _, detail := range status.Convert(err).Details() {
+		if info, ok := detail.(*errdetails.ErrorInfo); ok && info.GetReason() == "ORDER_CANCELED" {
+			return true
+		}
+	}
+	return false
+}
+
 // orderIdempotencyKey は、カート画面に埋め込んだキーから注文のキーを作る。
 // 押し直しでは同じ値になる。他人のキーで注文結果を読まれないよう、セッションごとに分ける。
 func orderIdempotencyKey(sessionID, formKey string) string {
@@ -390,6 +403,11 @@ func (fe *frontendServer) placeOrderHandler(w http.ResponseWriter, r *http.Reque
 				Country:       payload.Country},
 		})
 	if err != nil {
+		if isOrderCanceled(err) {
+			log.WithField("error", err).Warn("order was canceled")
+			renderHTTPError(log, r, w, errOrderCanceled, http.StatusUnprocessableEntity)
+			return
+		}
 		// カードの拒否など、入力を直せば注文できる場合は、サーバーの障害と区別する
 		if status.Code(err) == codes.InvalidArgument {
 			log.WithField("error", err).Warn("order rejected")

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sirupsen/logrus"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -78,5 +79,18 @@ func TestPlaceOrderRetries(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestIsOrderCanceled(t *testing.T) {
+	canceled, err := status.New(codes.InvalidArgument, "canceled").WithDetails(&errdetails.ErrorInfo{Reason: "ORDER_CANCELED"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !isOrderCanceled(canceled.Err()) {
+		t.Error("canceled order was not recognized")
+	}
+	if isOrderCanceled(status.Error(codes.InvalidArgument, "declined")) {
+		t.Error("rejected card was taken for a canceled order")
 	}
 }

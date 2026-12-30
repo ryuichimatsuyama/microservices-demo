@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sirupsen/logrus"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -68,18 +69,35 @@ func (f failingCheckout) PlaceOrder(context.Context, *pb.PlaceOrderRequest) (*pb
 	return nil, status.Error(f.code, "internal detail")
 }
 
+type canceledCheckout struct {
+	pb.UnimplementedCheckoutServiceServer
+}
+
+func (canceledCheckout) PlaceOrder(context.Context, *pb.PlaceOrderRequest) (*pb.PlaceOrderResponse, error) {
+	st, err := status.New(codes.InvalidArgument, "internal detail").WithDetails(&errdetails.ErrorInfo{Reason: "ORDER_CANCELED"})
+	if err != nil {
+		return nil, err
+	}
+	return nil, st.Err()
+}
+
 func TestPlaceOrderErrorStatus(t *testing.T) {
-	for code, want := range map[codes.Code]int{
-		codes.InvalidArgument: http.StatusUnprocessableEntity,
-		codes.Internal:        http.StatusInternalServerError,
+	for name, tc := range map[string]struct {
+		checkout pb.CheckoutServiceServer
+		status   int
+		text     string
+	}{
+		"rejected": {failingCheckout{code: codes.InvalidArgument}, http.StatusUnprocessableEntity, "card details"},
+		"canceled": {canceledCheckout{}, http.StatusUnprocessableEntity, "refunded in full"},
+		"internal": {failingCheckout{code: codes.Internal}, http.StatusInternalServerError, ""},
 	} {
-		t.Run(code.String(), func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			lis, err := net.Listen("tcp", "127.0.0.1:0")
 			if err != nil {
 				t.Fatal(err)
 			}
 			srv := grpc.NewServer()
-			pb.RegisterCheckoutServiceServer(srv, failingCheckout{code: code})
+			pb.RegisterCheckoutServiceServer(srv, tc.checkout)
 			go srv.Serve(lis)
 			defer srv.Stop()
 			conn, err := grpc.NewClient(lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
@@ -103,10 +121,10 @@ func TestPlaceOrderErrorStatus(t *testing.T) {
 
 			(&frontendServer{checkoutSvcConn: conn}).placeOrderHandler(w, r.WithContext(ctx))
 
-			if w.Code != want {
-				t.Errorf("status = %d, want %d", w.Code, want)
+			if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.text) {
+				t.Errorf("status = %d, want %d with %q", w.Code, tc.status, tc.text)
 			}
-			if code == codes.InvalidArgument && strings.Contains(w.Body.String(), "internal detail") {
+			if tc.status == http.StatusUnprocessableEntity && strings.Contains(w.Body.String(), "internal detail") {
 				t.Error("rejection page shows internal details")
 			}
 		})

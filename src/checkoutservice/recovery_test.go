@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -213,6 +214,13 @@ func (s *shop) checkRefunded(t *testing.T) {
 	if s.shipped != 0 {
 		t.Errorf("shipped %d times, want 0", s.shipped)
 	}
+	if len(s.notices) != 1 {
+		t.Fatalf("customer was told %d times, want once", len(s.notices))
+	}
+	n := s.notices[0]
+	if n.GetEmail() != placeOrderRequest("k1").GetEmail() || n.GetRefundId() == "" || n.GetOrder().GetOrderId() == "" {
+		t.Errorf("incomplete notice: %v", n)
+	}
 }
 
 func TestRecoverRefundsOrderThatCannotShip(t *testing.T) {
@@ -233,6 +241,10 @@ func TestRecoverRefundsOrderThatCannotShip(t *testing.T) {
 	cs.recoverPending(ctx, time.Now().Add(2*refundAfter))
 	if _, err := cs.PlaceOrder(ctx, placeOrderRequest("k1")); status.Code(err) != codes.InvalidArgument {
 		t.Errorf("code = %v, want InvalidArgument", status.Code(err))
+	}
+	_, err := cs.PlaceOrder(ctx, placeOrderRequest("k1"))
+	if d := status.Convert(err).Details(); len(d) != 1 || d[0].(*errdetails.ErrorInfo).GetReason() != "ORDER_CANCELED" {
+		t.Errorf("details = %v, want ORDER_CANCELED", d)
 	}
 	s.checkRefunded(t)
 	if len(s.cart) != 1 {
@@ -280,6 +292,24 @@ func TestRecoverRetriesRefundWithoutShipping(t *testing.T) {
 	}
 
 	s.set(func() { s.noRefund = false })
+	cs.recoverPending(ctx, now.Add(2*recoveryDelay))
+	checkNothingPending(t, cs)
+	s.checkRefunded(t)
+}
+
+// If the email service is down, the customer is told later, and paid back only once.
+func TestRecoverRetriesCancellationNotice(t *testing.T) {
+	cs, s := newShop(t)
+	ctx := context.Background()
+	stopAtShipping(t, cs, s)
+	s.set(func() { s.failShip = true; s.failNotice = true })
+	now := time.Now().Add(refundAfter + recoveryDelay)
+	cs.recoverPending(ctx, now)
+	if len(s.refunded) != 1 || pendingCount(t, cs) != 1 {
+		t.Fatalf("refunds = %v, want one, with the notice still pending", s.refunded)
+	}
+
+	s.set(func() { s.failShip = false; s.failNotice = false })
 	cs.recoverPending(ctx, now.Add(2*recoveryDelay))
 	checkNothingPending(t, cs)
 	s.checkRefunded(t)

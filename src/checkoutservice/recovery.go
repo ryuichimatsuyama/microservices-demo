@@ -317,8 +317,9 @@ func (cs *checkoutService) isCanceled(ctx context.Context, key string) (bool, er
 	return n > 0, err
 }
 
-// cancelOrder refunds a paid order. If it fails, the order stays pending and
-// recovery retries the refund, but never ships the order.
+// cancelOrder refunds a paid order. If the refund or the notice to the
+// customer fails, the order stays pending and recovery retries both, but never
+// ships the order.
 func (cs *checkoutService) cancelOrder(ctx context.Context, key string, order *pb.OrderResult, txID string) error {
 	// 配送の応答待ちで時間を使い切っていても、返金する。2つの上限の合計は注文のロックより短い
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), orderCompletionTimeout)
@@ -335,16 +336,53 @@ func (cs *checkoutService) cancelOrder(ctx context.Context, key string, order *p
 	}); err != nil {
 		return err
 	}
+	refundID, err := cs.refundOnce(ctx, key, order, txID)
+	if err != nil {
+		return err
+	}
+	if err := cs.notifyCanceled(ctx, key, order, refundID); err != nil {
+		return fmt.Errorf("refunded order_id=%q but could not tell the customer: %w", order.GetOrderId(), err)
+	}
+	return cs.discardPending(ctx, key)
+}
+
+// refundOnce remembers the refund, so that retrying the notice does not refund again.
+func (cs *checkoutService) refundOnce(ctx context.Context, key string, order *pb.OrderResult, txID string) (string, error) {
+	if refundID, err := cs.redisClient.HGet(ctx, pendingInfoKeyOf(key), "refund_id").Result(); err != redis.Nil {
+		return refundID, err
+	}
 	resp, err := pb.NewPaymentServiceClient(cs.paymentSvcConn).Refund(ctx, &pb.RefundRequest{
 		TransactionId:  txID,
 		Amount:         orderTotal(order),
 		IdempotencyKey: key,
 	})
 	if err != nil {
-		return fmt.Errorf("could not refund order_id=%q: %w", order.GetOrderId(), err)
+		return "", fmt.Errorf("could not refund order_id=%q: %w", order.GetOrderId(), err)
 	}
 	log.Warnf("[recovery] canceled and refunded order_id=%q idempotency_key=%q refund_id=%q", order.GetOrderId(), key, resp.GetRefundId())
-	return cs.discardPending(ctx, key)
+	return resp.GetRefundId(), cs.redisClient.HSet(ctx, pendingInfoKeyOf(key), "refund_id", resp.GetRefundId()).Err()
+}
+
+// notifyCanceled tells the customer that the order was canceled and refunded. The
+// customer may be told twice if the reply is lost.
+func (cs *checkoutService) notifyCanceled(ctx context.Context, key string, order *pb.OrderResult, refundID string) error {
+	email, err := cs.redisClient.HGet(ctx, pendingInfoKeyOf(key), "email").Result()
+	if err == redis.Nil || err == nil && email == "" {
+		log.Warnf("[recovery] no address to tell about canceled order_id=%q", order.GetOrderId())
+		return nil
+	} else if err != nil {
+		return err
+	}
+	_, err = pb.NewEmailServiceClient(cs.emailSvcConn).SendOrderCancellation(ctx, &pb.SendOrderCancellationRequest{
+		Email:    email,
+		Order:    order,
+		RefundId: refundID,
+	})
+	if err != nil {
+		return err
+	}
+	log.Infof("[recovery] told the customer about canceled order_id=%q", order.GetOrderId())
+	return nil
 }
 
 func sameItems(a, b []*pb.CartItem) bool {
