@@ -30,7 +30,7 @@ COPY requirements.txt .
 
 RUN pip install --prefix="/install" -r requirements.txt
 
-FROM base
+FROM base AS final
 
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1

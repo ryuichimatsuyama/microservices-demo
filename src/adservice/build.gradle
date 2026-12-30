@@ -15,8 +15,8 @@ group = "adservice"
 version = "0.1.0-SNAPSHOT"
 
 def grpcVersion = "1.82.1"
-def jacksonCoreVersion = "2.22.0"
-def jacksonDatabindVersion = "2.22.0"
+def jacksonCoreVersion = "2.22.4"
+def jacksonDatabindVersion = "2.22.4"
 def protocVersion = "4.35.1"
 
 tasks.withType(JavaCompile) {
@@ -30,7 +30,10 @@ ext {
 }
 
 dependencies {
-    implementation platform("io.netty:netty-bom:4.1.136.Final")
+    implementation platform("io.netty:netty-bom:4.1.142.Final")
+    constraints {
+        implementation "com.google.guava:guava:33.7.2-jre"
+    }
     
     if (speed) {
         implementation fileTree(dir: offlineCompile, include: '*.jar')
@@ -47,7 +50,7 @@ dependencies {
 
         runtimeOnly "com.fasterxml.jackson.core:jackson-core:${jacksonCoreVersion}",
                 "com.fasterxml.jackson.core:jackson-databind:${jacksonDatabindVersion}",
-                "io.netty:netty-tcnative-boringssl-static:2.0.80.Final"
+                "io.netty:netty-tcnative-boringssl-static:2.0.86.Final"
     }
 }
 

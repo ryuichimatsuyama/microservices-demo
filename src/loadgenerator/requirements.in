@@ -1,7 +1,9 @@
 locust==2.43.0
 faker==40.1.0
 
-msgpack>=1.2.1
+msgpack>=1.2.3
 python-engineio>=4.13.2
 python-socketio[client]>=5.16.2
-urllib3>=2.7.0
+urllib3>=2.8.0
+brotli>=1.2.1
+certifi>=2026.10.18
