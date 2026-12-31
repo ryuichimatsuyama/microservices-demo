@@ -4,6 +4,9 @@
     'schedule:earlyMondays',
   ],
 
+  // 本番が使うのはdatadogブランチ。mainだけを見ると、本番の部品が古いまま残る
+  baseBranchPatterns: ['datadog'],
+
   'pip-compile': {
     enabled: true,
     managerFilePatterns: [
