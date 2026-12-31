@@ -94,7 +94,7 @@
     },
     {
       // Python 3.15では入らない部品がある。Dockerfileのpython3.14のパスも一緒に直す必要がある
-      matchPackageNames: ['python'],
+      matchDepNames: ['python'],
       allowedVersions: '<3.15',
     },
     {
