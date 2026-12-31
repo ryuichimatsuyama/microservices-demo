@@ -48,7 +48,7 @@ spec:
       {{- else }}
       serviceAccountName: default
       {{- end }}
-      terminationGracePeriodSeconds: 5
+      terminationGracePeriodSeconds: 30
       {{- if .Values.securityContext.enable }}
       securityContext:
         fsGroup: 1000
@@ -77,6 +77,11 @@ spec:
           value: "9555"
         resources:
           {{- toYaml .Values.adService.resources | nindent 10 }}
+        # 行き先の一覧から外れるまで待ち、処理中のリクエストも返し終えてから止まる
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 15
         readinessProbe:
           initialDelaySeconds: 20
           periodSeconds: 15

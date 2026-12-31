@@ -421,6 +421,16 @@ resilience:
     recommendationservice:
       enabled: true
 
+    # 読み取りだけなので、応答がなければ別のPodに聞き直してよい。
+    # 上限がないと、止まったPodの返事をfrontendが10秒以上待ち、画面が出なくなる
+    currencyservice:
+      enabled: true
+      virtualService:
+        timeout: 2s
+        retries:
+          attempts: 2
+          perTryTimeout: 500ms
+
     checkoutservice:
       enabled: true
       virtualService:
