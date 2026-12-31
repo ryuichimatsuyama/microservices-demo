@@ -119,6 +119,7 @@ checkoutRedis:
       cpu: 200m
       memory: 128Mi
 currencyService:
+  replicas: 2
   image:
     repository: "currencyservice"
     tag: 7f384c40a548215c0214f02b0b435d73432fb580
@@ -145,6 +146,7 @@ emailService:
       cpu: 200m
       memory: 128Mi
 frontend:
+  replicas: 2
   slo:
     enabled: true
     objective: 99.9
@@ -249,6 +251,7 @@ recommendationService:
       cpu: 200m
       memory: 450Mi
 shippingService:
+  replicas: 2
   image:
     repository: "shippingservice"
     tag: 7f384c40a548215c0214f02b0b435d73432fb580

@@ -3,7 +3,7 @@
 1台だけのサービスには作らない(ノードを空けられなくなるため)。
 */ -}}
 {{- if .Values.podDisruptionBudgets.create }}
-{{- range $service := list .Values.cartService .Values.checkoutService .Values.paymentService .Values.productCatalogService .Values.recommendationService }}
+{{- range $service := list .Values.frontend .Values.cartService .Values.checkoutService .Values.currencyService .Values.paymentService .Values.productCatalogService .Values.recommendationService .Values.shippingService }}
 {{- if and $service.create (gt (int $service.replicas) 1) }}
 ---
 apiVersion: policy/v1
