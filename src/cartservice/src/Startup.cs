@@ -57,6 +57,8 @@ namespace cartservice
 
 
             services.AddGrpc();
+            services.AddSingleton<Warmup>();
+            services.AddHostedService(p => p.GetRequiredService<Warmup>());
         }
 
         // This method gets called by the runtime. Use this method to configure the HTTP request pipeline.

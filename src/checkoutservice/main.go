@@ -19,6 +19,9 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/signal"
+	"strings"
+	"syscall"
 	"time"
 
 	"cloud.google.com/go/profiler"
@@ -26,12 +29,14 @@ import (
 	"github.com/pkg/errors"
 	"github.com/redis/go-redis/v9"
 	"github.com/sirupsen/logrus"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/health"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 
 	pb "github.com/GoogleCloudPlatform/microservices-demo/src/checkoutservice/genproto"
 	money "github.com/GoogleCloudPlatform/microservices-demo/src/checkoutservice/money"
@@ -50,6 +55,9 @@ const (
 )
 
 var log *logrus.Logger
+
+// 決済から結果の保存までの上限。注文のロック(30秒)より短くする
+var orderCompletionTimeout = 10 * time.Second
 
 func init() {
 	log = logrus.New()
@@ -90,7 +98,8 @@ type checkoutService struct {
 }
 
 func main() {
-	ctx := context.Background()
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer stop()
 	if os.Getenv("ENABLE_TRACING") == "1" {
 		log.Info("Tracing enabled.")
 		initTracing()
@@ -117,15 +126,23 @@ func main() {
 		log.Fatal("CHECKOUT_REDIS_ADDR is required")
 	}
 
-	svc.redisClient = redis.NewClient(&redis.Options{
-		Addr: redisAddr,
-	})
+	redisOptions, err := parseRedisAddr(redisAddr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	svc.redisClient = redis.NewClient(redisOptions)
 
 	if err := svc.redisClient.Ping(ctx).Err(); err != nil {
 		log.Fatalf("failed to connect to checkout redis: %v", err)
 	}
 
-	log.Infof("connected to checkout redis: %s", redisAddr)
+	log.Infof("connected to checkout redis: %s", redisOptions.Addr)
+	if v := os.Getenv("ORDER_REFUND_AFTER"); v != "" {
+		refundAfter, err = time.ParseDuration(v)
+		if err != nil || refundAfter <= 0 {
+			log.Fatalf("ORDER_REFUND_AFTER must be a positive duration: %q", v)
+		}
+	}
 	mustMapEnv(&svc.shippingSvcAddr, "SHIPPING_SERVICE_ADDR")
 	mustMapEnv(&svc.productCatalogSvcAddr, "PRODUCT_CATALOG_SERVICE_ADDR")
 	mustMapEnv(&svc.cartSvcAddr, "CART_SERVICE_ADDR")
@@ -160,9 +177,26 @@ func main() {
 	pb.RegisterCheckoutServiceServer(srv, svc)
 	healthcheck := health.NewServer()
 	healthpb.RegisterHealthServer(srv, healthcheck)
+	go svc.recoverLoop(ctx)
 	log.Infof("starting to listen on tcp: %q", lis.Addr().String())
-	err = srv.Serve(lis)
-	log.Fatal(err)
+	if err := serveUntilStopped(ctx, srv, lis, drainDelay, drainTimeout); err != nil {
+		log.Fatal(err)
+	}
+	log.Info("stopped")
+}
+
+// parseRedisAddr accepts "host:port", or a URL such as "rediss://:password@host:port"
+// for TLS and authentication.
+func parseRedisAddr(addr string) (*redis.Options, error) {
+	if !strings.Contains(addr, "://") {
+		return &redis.Options{Addr: addr}, nil
+	}
+	opts, err := redis.ParseURL(addr)
+	if err != nil {
+		// 元のエラーは、パスワードを含むURLを表示することがある
+		return nil, errors.New("CHECKOUT_REDIS_ADDR is not a valid Redis URL")
+	}
+	return opts, nil
 }
 
 func initStats() {
@@ -258,8 +292,11 @@ func (cs *checkoutService) PlaceOrder(ctx context.Context, req *pb.PlaceOrderReq
 		)
 	}
 
-	resultKey := "checkout:idempotency:" + idempotencyKey
-	lockKey := "checkout:idempotency:lock:" + idempotencyKey
+	idempotencyKey, err := cs.keyToProcess(ctx, idempotencyKey, req.UserId)
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "failed to look up unfinished order: %v", err)
+	}
+	resultKey := resultKeyOf(idempotencyKey)
 
 	// ① すでに処理済みなら保存済みresponseを返す
 	cached, err := cs.redisClient.Get(ctx, resultKey).Result()
@@ -291,15 +328,7 @@ func (cs *checkoutService) PlaceOrder(ctx context.Context, req *pb.PlaceOrderReq
 	}
 
 	// ② このリクエストの処理権をSET NXで取得
-	lockToken := uuid.NewString()
-
-	acquired, err := cs.redisClient.SetNX(
-		ctx,
-		lockKey,
-		lockToken,
-		30*time.Second,
-	).Result()
-
+	release, acquired, err := cs.lockOrder(ctx, idempotencyKey)
 	if err != nil {
 		return nil, status.Errorf(
 			codes.Internal,
@@ -368,30 +397,7 @@ func (cs *checkoutService) PlaceOrder(ctx context.Context, req *pb.PlaceOrderReq
 		)
 	}
 
-	releaseScript := redis.NewScript(`
-	if redis.call("GET", KEYS[1]) == ARGV[1] then
-		return redis.call("DEL", KEYS[1])
-	else
-		return 0
-	end
-	`)
-
-	defer func() {
-		_, err := releaseScript.Run(
-			context.Background(),
-			cs.redisClient,
-			[]string{lockKey},
-			lockToken,
-		).Result()
-
-		if err != nil {
-			log.Errorf(
-				"[PlaceOrder] failed to release idempotency lock key=%q: %v",
-				idempotencyKey,
-				err,
-			)
-		}
-	}()
+	defer release()
 
 	log.Infof(
 		"[PlaceOrder] idempotency lock acquired idempotency_key=%q",
@@ -403,6 +409,83 @@ func (cs *checkoutService) PlaceOrder(ctx context.Context, req *pb.PlaceOrderReq
 		idempotencyKey,
 	)
 
+	// ロックを取るまでの間に、別の試行が完了していることがある
+	if done, err := loadProto(ctx, cs.redisClient, resultKey, &pb.PlaceOrderResponse{}); err != nil {
+		return nil, status.Errorf(codes.Internal, "failed to read idempotency state: %v", err)
+	} else if done != nil {
+		return done, nil
+	}
+
+	// 取り消した注文は、同じキーでは再開しない。カート画面を開き直せば新しい注文になる
+	if canceled, err := cs.isCanceled(ctx, idempotencyKey); err != nil {
+		return nil, status.Errorf(codes.Internal, "failed to read idempotency state: %v", err)
+	} else if canceled {
+		return nil, orderCanceledError()
+	}
+
+	// 前回の試行が決済以降で止まっていれば、同じ内容で続きから処理する。
+	// カートは空になっている可能性があるため、読み直さない
+	order, err := loadProto(ctx, cs.redisClient, draftKeyOf(idempotencyKey), &pb.OrderResult{})
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "failed to read order draft: %v", err)
+	}
+	if order == nil {
+		order, err = cs.newOrder(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		log.Infof("[PlaceOrder] resuming order_id=%q idempotency_key=%q", order.GetOrderId(), idempotencyKey)
+	}
+	if err := cs.savePending(ctx, idempotencyKey, order, req.UserId, req.Email); err != nil {
+		return nil, status.Errorf(codes.Internal, "failed to save order draft: %v", err)
+	}
+
+	// 決済だけ済んだ状態で止まらないよう、ここからは呼び出し元が切断しても続ける
+	workCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), orderCompletionTimeout)
+	defer cancel()
+
+	if _, err := cs.chargeOnce(workCtx, idempotencyKey, order, req.CreditCard); err != nil {
+		// カードの拒否は入力の誤りなので、サービスの障害(Internal)と区別して返す
+		if status.Code(err) == codes.InvalidArgument {
+			// 決済されていないので、入力を直した次の試行では注文を作り直す
+			if err := cs.discardPending(workCtx, idempotencyKey); err != nil {
+				log.Warnf("[PlaceOrder] failed to delete order draft idempotency_key=%q: %v", idempotencyKey, err)
+			}
+			return nil, status.Errorf(codes.InvalidArgument, "failed to charge card: %v", err)
+		}
+		return nil, status.Errorf(codes.Internal, "failed to charge card: %+v", err)
+	}
+	// 注文は成立したので、カートやメールの処理より先に結果を保存する
+	response, err := cs.shipAndSave(workCtx, idempotencyKey, order)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := cs.emptyUserCart(workCtx, req.UserId); err != nil {
+		log.Warnf("[PlaceOrder] order_id=%q: %v", order.GetOrderId(), err)
+	}
+
+	cs.sendConfirmationAsync(ctx, req.Email, order)
+
+	return response, nil
+}
+
+// sendConfirmationAsync does not make the caller wait for a slow email service.
+func (cs *checkoutService) sendConfirmationAsync(ctx context.Context, email string, order *pb.OrderResult) {
+	go func() {
+		mailCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), orderCompletionTimeout)
+		defer cancel()
+		if err := cs.sendOrderConfirmation(mailCtx, email, order); err != nil {
+			log.Warnf("failed to send order confirmation order_id=%q: %+v", order.GetOrderId(), err)
+			return
+		}
+		log.Infof("order confirmation email sent order_id=%q", order.GetOrderId())
+	}()
+}
+
+// newOrder prices the user's cart. Nothing has been charged or shipped yet.
+func (cs *checkoutService) newOrder(ctx context.Context, req *pb.PlaceOrderRequest) (*pb.OrderResult, error) {
 	orderID, err := uuid.NewUUID()
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "failed to generate order uuid")
@@ -410,82 +493,61 @@ func (cs *checkoutService) PlaceOrder(ctx context.Context, req *pb.PlaceOrderReq
 
 	prep, err := cs.prepareOrderItemsAndShippingQuoteFromCart(ctx, req.UserId, req.UserCurrency, req.Address)
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, err.Error())
+		return nil, status.Error(codes.Internal, err.Error())
+	}
+	// 商品のない注文で送料だけを決済しない
+	if len(prep.orderItems) == 0 {
+		return nil, status.Error(codes.InvalidArgument, "cart is empty")
 	}
 
-	total := pb.Money{CurrencyCode: req.UserCurrency,
-		Units: 0,
-		Nanos: 0}
-	total = money.Must(money.Sum(total, *prep.shippingCostLocalized))
-	for _, it := range prep.orderItems {
-		multPrice := money.MultiplySlow(*it.Cost, uint32(it.GetItem().GetQuantity()))
+	return &pb.OrderResult{
+		OrderId:         orderID.String(),
+		ShippingCost:    prep.shippingCostLocalized,
+		ShippingAddress: req.Address,
+		Items:           prep.orderItems,
+	}, nil
+}
+
+func orderTotal(order *pb.OrderResult) *pb.Money {
+	total := *order.GetShippingCost()
+	for _, it := range order.GetItems() {
+		multPrice := money.MultiplySlow(*it.GetCost(), uint32(it.GetItem().GetQuantity()))
 		total = money.Must(money.Sum(total, multPrice))
 	}
+	return &total
+}
 
-	txID, err := cs.chargeCard(ctx, &total, req.CreditCard, orderID.String())
+func cartItemsOf(order *pb.OrderResult) []*pb.CartItem {
+	items := make([]*pb.CartItem, len(order.GetItems()))
+	for i, it := range order.GetItems() {
+		items[i] = it.GetItem()
+	}
+	return items
+}
+
+// loadProto decodes the value at key into msg. It returns nil if there is none.
+func loadProto[T proto.Message](ctx context.Context, rdb *redis.Client, key string, msg T) (T, error) {
+	var none T
+	encoded, err := rdb.Get(ctx, key).Bytes()
+	if err == redis.Nil {
+		return none, nil
+	}
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to charge card: %+v", err)
+		return none, err
 	}
-	log.Infof("payment went through (transaction_id: %s)", txID)
-
-	shippingTrackingID, err := cs.shipOrder(ctx, req.Address, prep.cartItems)
-	if err != nil {
-		return nil, status.Errorf(codes.Unavailable, "shipping error: %+v", err)
+	if err := protojson.Unmarshal(encoded, msg); err != nil {
+		return none, err
 	}
+	return msg, nil
+}
 
-	_ = cs.emptyUserCart(ctx, req.UserId)
-
-	orderResult := &pb.OrderResult{
-		OrderId:            orderID.String(),
-		ShippingTrackingId: shippingTrackingID,
-		ShippingCost:       prep.shippingCostLocalized,
-		ShippingAddress:    req.Address,
-		Items:              prep.orderItems,
-	}
-
-	if err := cs.sendOrderConfirmation(ctx, req.Email, orderResult); err != nil {
-		log.Warnf("failed to send order confirmation to %q: %+v", req.Email, err)
-	} else {
-		log.Infof("order confirmation email sent to %q", req.Email)
-	}
-	response := &pb.PlaceOrderResponse{
-		Order: orderResult,
-	}
-
-	// PlaceOrder成功結果をRedisへ保存
-	encoded, err := protojson.Marshal(response)
-	if err != nil {
-		return nil, status.Errorf(
-			codes.Internal,
-			"failed to encode PlaceOrder response: %v",
-			err,
-		)
-	}
-
-	if err := cs.redisClient.Set(
-		ctx,
-		resultKey,
-		encoded,
-		time.Hour,
-	).Err(); err != nil {
-		return nil, status.Errorf(
-			codes.Internal,
-			"failed to save PlaceOrder response to Redis: %v",
-			err,
-		)
-	}
-
-	log.Infof(
-		"[PlaceOrder] result cached idempotency_key=%q",
-		idempotencyKey,
-	)
-
-	return response, nil
+func encodeProto(msg proto.Message) (string, error) {
+	encoded, err := protojson.Marshal(msg)
+	return string(encoded), err
 }
 
 type orderPrep struct {
 	orderItems            []*pb.OrderItem
-	cartItems             []*pb.CartItem
 	shippingCostLocalized *pb.Money
 }
 
@@ -509,7 +571,6 @@ func (cs *checkoutService) prepareOrderItemsAndShippingQuoteFromCart(ctx context
 	}
 
 	out.shippingCostLocalized = shippingPrice
-	out.cartItems = cartItems
 	out.orderItems = orderItems
 	return out, nil
 }
@@ -570,15 +631,24 @@ func (cs *checkoutService) convertCurrency(ctx context.Context, from *pb.Money, 
 	return result, err
 }
 
-func (cs *checkoutService) chargeCard(ctx context.Context, amount *pb.Money, paymentInfo *pb.CreditCardInfo, orderID string) (string, error) {
+func (cs *checkoutService) chargeCard(ctx context.Context, amount *pb.Money, paymentInfo *pb.CreditCardInfo, idempotencyKey string) (string, error) {
 	paymentResp, err := pb.NewPaymentServiceClient(cs.paymentSvcConn).Charge(ctx, &pb.ChargeRequest{
 		Amount:         amount,
 		CreditCard:     paymentInfo,
-		IdempotencyKey: orderID})
+		IdempotencyKey: idempotencyKey})
 	if err != nil {
-		return "", fmt.Errorf("could not charge the card: %+v", err)
+		return "", fmt.Errorf("could not charge the card: %w", err)
 	}
 	return paymentResp.GetTransactionId(), nil
+}
+
+// orderCanceledError lets the frontend tell a canceled order from a rejected card.
+func orderCanceledError() error {
+	st := status.New(codes.InvalidArgument, "order was canceled and will be refunded")
+	if detailed, err := st.WithDetails(&errdetails.ErrorInfo{Reason: "ORDER_CANCELED", Domain: "checkoutservice"}); err == nil {
+		st = detailed
+	}
+	return st.Err()
 }
 
 func (cs *checkoutService) sendOrderConfirmation(ctx context.Context, email string, order *pb.OrderResult) error {
@@ -588,10 +658,11 @@ func (cs *checkoutService) sendOrderConfirmation(ctx context.Context, email stri
 	return err
 }
 
-func (cs *checkoutService) shipOrder(ctx context.Context, address *pb.Address, items []*pb.CartItem) (string, error) {
+func (cs *checkoutService) shipOrder(ctx context.Context, address *pb.Address, items []*pb.CartItem, idempotencyKey string) (string, error) {
 	resp, err := pb.NewShippingServiceClient(cs.shippingSvcConn).ShipOrder(ctx, &pb.ShipOrderRequest{
-		Address: address,
-		Items:   items})
+		Address:        address,
+		Items:          items,
+		IdempotencyKey: idempotencyKey})
 	if err != nil {
 		return "", fmt.Errorf("shipment failed: %+v", err)
 	}

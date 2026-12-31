@@ -25,7 +25,7 @@ import (
 
 // TestGetQuote is a basic check on the GetQuote RPC service.
 func TestGetQuote(t *testing.T) {
-	s := server{}
+	s := server{shipments: &memoryShipments{}}
 
 	// A basic test case to test logic and protobuf interactions.
 	req := &pb.GetQuoteRequest{
@@ -58,7 +58,7 @@ func TestGetQuote(t *testing.T) {
 
 // TestGetQuoteEmptyCart verifies that an empty cart returns a zero quote.
 func TestGetQuoteEmptyCart(t *testing.T) {
-	s := server{}
+	s := server{shipments: &memoryShipments{}}
 
 	req := &pb.GetQuoteRequest{
 		Address: &pb.Address{
@@ -81,7 +81,7 @@ func TestGetQuoteEmptyCart(t *testing.T) {
 
 // TestShipOrder is a basic check on the ShipOrder RPC service.
 func TestShipOrder(t *testing.T) {
-	s := server{}
+	s := server{shipments: &memoryShipments{}}
 
 	// A basic test case to test logic and protobuf interactions.
 	req := &pb.ShipOrderRequest{
@@ -202,5 +202,34 @@ func TestQuoteString(t *testing.T) {
 	expected := "$8.99"
 	if q.String() != expected {
 		t.Errorf("Quote.String() = '%s', want '%s'", q.String(), expected)
+	}
+}
+
+// A retried order must get the shipment that already exists.
+func TestShipOrderIsIdempotent(t *testing.T) {
+	ship := func(key string) string {
+		t.Helper()
+		res, err := (&server{shipments: &memoryShipments{}}).ShipOrder(context.Background(), &pb.ShipOrderRequest{
+			Address:        &pb.Address{StreetAddress: "Muffin Man", City: "London"},
+			IdempotencyKey: key,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.GetTrackingId()
+	}
+
+	first := ship("k1")
+	if !regexp.MustCompile(`^[A-Z]{2}-\d+-\d+$`).MatchString(first) || len(first) != 18 {
+		t.Errorf("tracking ID %q is malformed", first)
+	}
+	if again := ship("k1"); again != first {
+		t.Errorf("retry got %q, want %q", again, first)
+	}
+	if other := ship("k2"); other == first {
+		t.Errorf("different orders share the tracking ID %q", other)
+	}
+	if ship("") == ship("") {
+		t.Error("orders without a key share a tracking ID")
 	}
 }

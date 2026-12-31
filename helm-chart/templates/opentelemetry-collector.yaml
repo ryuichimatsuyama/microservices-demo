@@ -71,7 +71,7 @@ spec:
               - ALL
           privileged: false
           readOnlyRootFilesystem: true
-        image: busybox:1.38.0@sha256:fd8d9aa63ba2f0982b5304e1ee8d3b90a210bc1ffb5314d980eb6962f1a9715d
+        image: busybox:1.38.0@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5
         command:
         - '/bin/sh'
         - '-c'
@@ -85,7 +85,7 @@ spec:
       {{- end }}
       containers:
       # This gateway container will receive traces and metrics from each microservice
-      # and forward it to GCP
+      # and forward it to Datadog
       - name: otel-gateway
         securityContext:
           allowPrivilegeEscalation: false
@@ -96,7 +96,15 @@ spec:
           readOnlyRootFilesystem: true
         args:
         - --config=/conf/collector-gateway-config.yaml
-        image: otel/opentelemetry-collector-contrib:0.157.0@sha256:f2f01157055a9b2aab9df7118e1f1c9abf345e99b23bc7a2bc791db374a7d0f6
+        image: otel/opentelemetry-collector-contrib:0.167.0@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0
+        {{- if .Values.opentelemetryCollector.datadog.enabled }}
+        env:
+        - name: DD_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: datadog-secret
+              key: api-key
+        {{- end }}
         volumeMounts:
         - name: collector-gateway-config
           mountPath: /conf
@@ -125,9 +133,6 @@ spec:
     port: 4317
     protocol: TCP
     targetPort: 4317
-  - name: prometheus
-    port: 9464
-    targetPort: 9464
   selector:
     app: {{ .Values.opentelemetryCollector.name }}
   type: ClusterIP
@@ -146,12 +151,8 @@ data:
         protocols: 
           grpc:
             endpoint: 0.0.0.0:4317
-      filelog:
-        include:
-          - /var/log/pods/*/*/*.log
-        operators:
-          - type: json_parser
     processors:
+      {{- if .Values.opentelemetryCollector.clusterRbac.create }}
       k8sattributes:
         auth_type: serviceAccount
         passthrough: false
@@ -162,35 +163,32 @@ data:
             - k8s.container.name
             - k8s.node.name
             - k8s.deployment.name
+      {{- end }}
       batch:
     exporters:
-      otlphttp:
-        endpoint: loki/otlp
-      otlp:
-        endpoint: jaeger.monitoring.svc.cluster.local:4317
-        tls:
-          insecure: true
+      {{- if .Values.opentelemetryCollector.datadog.enabled }}
+      datadog:
+        api:
+          key: ${env:DD_API_KEY}
+          site: ap1.datadoghq.com
+      {{- else }}
+      # 外部へは送らず、受信件数だけをstdoutへ出す
       debug:
-        verbosity: detailed
-      prometheus:
-        endpoint: "0.0.0.0:9464"
-        enable_open_metrics: true
+        verbosity: basic
+      {{- end }}
       awsxray:
         region: ap-northeast-1
+    {{- $exporter := ternary "datadog" "debug" .Values.opentelemetryCollector.datadog.enabled }}
     service:
       pipelines:
-        logs:
-          receivers: [filelog]
-          processors: [batch]
-          exporters: [otlphttp]
         metrics:
           receivers: [otlp]
           processors: [batch]
-          exporters: [prometheus, debug] # Export metrics to Prometheus
+          exporters: [{{ $exporter }}]
         traces:
           receivers: [otlp]
-          processors: [k8sattributes, batch]
-          exporters: [otlp, debug]
+          processors: [{{ if .Values.opentelemetryCollector.clusterRbac.create }}k8sattributes, {{ end }}batch]
+          exporters: [{{ $exporter }}]
 {{- if .Values.networkPolicies.create }}
 ---
 apiVersion: networking.k8s.io/v1
@@ -295,30 +293,6 @@ spec:
     - operation:
         ports:
         - "4317"
-{{- end }}
-{{- if .Values.opentelemetryCollector.serviceMonitor.enabled }}
----
-apiVersion: monitoring.coreos.com/v1
-kind: ServiceMonitor
-metadata:
-  name: {{ .Values.opentelemetryCollector.name }}
-  namespace: {{ .Release.Namespace }}
-  labels:
-    release: monitoring
-spec:
-  selector:
-    matchLabels:
-      app: {{ .Values.opentelemetryCollector.name }}
-
-  namespaceSelector:
-    matchNames:
-      - {{ .Release.Namespace }}
-
-  endpoints:
-    - port: prometheus
-      path: /metrics
-      interval: 30s
-      scrapeTimeout: 10s
 {{- end }}
 {{- if .Values.opentelemetryCollector.clusterRbac.create }}
 ---

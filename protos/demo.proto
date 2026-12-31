@@ -107,6 +107,8 @@ message SearchProductsResponse {
 service ShippingService {
     rpc GetQuote(GetQuoteRequest) returns (GetQuoteResponse) {}
     rpc ShipOrder(ShipOrderRequest) returns (ShipOrderResponse) {}
+    // Makes sure that the order will never be shipped, unless it already was.
+    rpc CancelShipment(CancelShipmentRequest) returns (CancelShipmentResponse) {}
 }
 
 message GetQuoteRequest {
@@ -121,10 +123,20 @@ message GetQuoteResponse {
 message ShipOrderRequest {
     Address address = 1;
     repeated CartItem items = 2;
+    string idempotency_key = 3; // the same key always means the same shipment
 }
 
 message ShipOrderResponse {
     string tracking_id = 1;
+}
+
+message CancelShipmentRequest {
+    string idempotency_key = 1; // the key given to ShipOrder
+}
+
+message CancelShipmentResponse {
+    // Set if it was too late to cancel. Empty if the shipment is canceled.
+    string shipped_tracking_id = 1;
 }
 
 message Address {
@@ -176,6 +188,7 @@ message CurrencyConversionRequest {
 
 service PaymentService {
     rpc Charge(ChargeRequest) returns (ChargeResponse) {}
+    rpc Refund(RefundRequest) returns (RefundResponse) {}
 }
 
 message CreditCardInfo {
@@ -195,10 +208,22 @@ message ChargeResponse {
     string transaction_id = 1;
 }
 
+message RefundRequest {
+    string transaction_id = 1;
+    Money amount = 2;
+    string idempotency_key = 3; // the key of the charge
+}
+
+message RefundResponse {
+    string refund_id = 1;
+}
+
 // -------------Email service-----------------
 
 service EmailService {
     rpc SendOrderConfirmation(SendOrderConfirmationRequest) returns (Empty) {}
+    // Tells the customer that a paid order was canceled and refunded.
+    rpc SendOrderCancellation(SendOrderCancellationRequest) returns (Empty) {}
 }
 
 message OrderItem {
@@ -217,6 +242,12 @@ message OrderResult {
 message SendOrderConfirmationRequest {
     string email = 1;
     OrderResult order = 2;
+}
+
+message SendOrderCancellationRequest {
+    string email = 1;
+    OrderResult order = 2;
+    string refund_id = 3;
 }
 
 

@@ -1,4 +1,35 @@
 {{- if and .Values.checkoutService.create .Values.argoRollouts.enabled }}
+{{- /* destination_service_nameで、新しい版(canary)に届いたリクエストだけに絞る */}}
+{{- $scope := printf "reporter:source,destination_service_name:%s-canary,request_protocol:grpc,kube_namespace:%s" .Values.checkoutService.name .Release.Namespace }}
+# checkout-availabilityの前に、判定に必要なリクエストが新しい版に届くのを待つ。
+# 1回でも足りれば次へ進む。最大5分待っても足りない場合やデータがない場合は、
+# InconclusiveとしてRolloutを一時停止させる。
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: checkout-traffic
+  namespace: {{ .Release.Namespace }}
+
+spec:
+  metrics:
+    - name: canary-requests
+      interval: 30s
+      count: 11
+      consecutiveSuccessLimit: 1
+      inconclusiveLimit: 10
+      successCondition: "!isNil(result) && default(result, 0) >= 3"
+      failureCondition: "false"
+
+      provider:
+        datadog:
+          apiVersion: v2
+          secretRef:
+            name: datadog
+            namespaced: false
+          interval: 10m
+          aggregator: sum
+          query: "sum:istio.mesh.request.count{ {{- $scope }}}.as_count()"
+---
 apiVersion: argoproj.io/v1alpha1
 kind: AnalysisTemplate
 metadata:
@@ -7,33 +38,68 @@ metadata:
 
 spec:
   metrics:
-    - name: checkout-fast-burn
+    # 新しい版で失敗したリクエストの件数。
+    # 注文が少なく割合では判定が安定しないため、件数で判定する。
+    # 2件以上で元の版に戻す。1件は偶発的な失敗として許容する。
+    - name: canary-errors
       interval: 30s
       count: 3
-      failureLimit: 1
-
-      successCondition: len(result) > 0 && result[0] == 0
-      failureCondition: len(result) > 0 && result[0] == 1
+      failureLimit: 0
+      successCondition: "!isNil(result) && default(result, 0) < 2"
+      failureCondition: "default(result, 0) >= 2"
 
       provider:
-        prometheus:
-          address: http://monitoring-kube-prometheus-prometheus.monitoring.svc.cluster.local:9090
-          query: |
-            (
-              sum(
-                slo:sli_error:ratio_rate1h{
-                  sloth_service="checkoutservice",
-                  sloth_slo="availability"
-                }
-              ) > bool 0.0144
-            )
-            *
-            (
-              sum(
-                slo:sli_error:ratio_rate5m{
-                  sloth_service="checkoutservice",
-                  sloth_slo="availability"
-                }
-              ) > bool 0.0144
-            )
+        datadog:
+          apiVersion: v2
+          # Argo Rollouts Controllerのnamespace(argo-rollouts)にあるSecret。
+          # キー: address (https://api.ap1.datadoghq.com), api-key, app-key
+          secretRef:
+            name: datadog
+            namespaced: false
+          # 直近10分の合計。待機(5m)とcheckout-traffic(最大5m)の間の失敗を漏らさない。
+          # 前のリリースから10分以内に始めると、その分も数える
+          interval: 10m
+          aggregator: sum
+          queries:
+            good: "sum:istio.mesh.request.count{ {{- $scope }},grpc_response_status:0}.as_count()"
+            total: "sum:istio.mesh.request.count{ {{- $scope }}}.as_count()"
+            # カードの拒否など利用者側の入力の問題(INVALID_ARGUMENT)は、失敗に数えない
+            rejected: "sum:istio.mesh.request.count{ {{- $scope }},grpc_response_status:3}.as_count()"
+          # 該当するリクエストがないと時系列が存在しないため、0として扱う
+          formula: "default_zero(total) - default_zero(good) - default_zero(rejected)"
+---
+# リリース中ずっと新しい版の失敗を見張り、2件に達したらすぐに元の版へ戻す。
+# checkout-availabilityは、必要な件数が届いた後の合格の判定に使う
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: checkout-watch
+  namespace: {{ .Release.Namespace }}
+
+spec:
+  metrics:
+    # countがないため、Rolloutが終わるまで繰り返す
+    - name: canary-errors-watch
+      interval: 30s
+      failureLimit: 0
+      # データがないのはリクエストが届く前なので、失敗0件とみなす
+      successCondition: "default(result, 0) < 2"
+      failureCondition: "default(result, 0) >= 2"
+
+      provider:
+        datadog:
+          apiVersion: v2
+          secretRef:
+            name: datadog
+            namespaced: false
+          # 前のリリースの失敗を数えないように、checkout-availabilityより短くする
+          interval: 5m
+          aggregator: sum
+          queries:
+            good: "sum:istio.mesh.request.count{ {{- $scope }},grpc_response_status:0}.as_count()"
+            total: "sum:istio.mesh.request.count{ {{- $scope }}}.as_count()"
+            # カードの拒否など利用者側の入力の問題(INVALID_ARGUMENT)は、失敗に数えない
+            rejected: "sum:istio.mesh.request.count{ {{- $scope }},grpc_response_status:3}.as_count()"
+          # 該当するリクエストがないと時系列が存在しないため、0として扱う
+          formula: "default_zero(total) - default_zero(good) - default_zero(rejected)"
 {{- end }}

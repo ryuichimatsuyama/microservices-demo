@@ -37,10 +37,13 @@ authorizationPolicies:
   # Specifies if the AuthorizationPolicies are created or not. If true, one fine granular AuthorizationPolicy per app is created.
   create: false
 opentelemetryCollector:
-  serviceMonitor:
-    enabled: true
   create: true
   name: opentelemetrycollector
+  # Send telemetry to Datadog. Requires the Secret "datadog-secret" (key: api-key) in the release namespace.
+  # If false, the collector still receives OTLP but does not send anything outside the cluster.
+  datadog:
+    enabled: true
+  # The k8sattributes processor is used only if this RBAC is created.
   clusterRbac:
     create: true
   # Specifies the project id for the otel collector. If set as "PROJECT_ID" (default value), an initContainer will automatically retrieve the project id value from the metadata server.
@@ -58,7 +61,7 @@ adService:
   image:
     registry: ghcr.io
     repository: ryuichimatsuyama/adservice
-    tag: b3631cd8ed50635590d430a06451f75f592610b8
+    tag: 7f384c40a548215c0214f02b0b435d73432fb580
   create: true
   name: adservice
   resources:
@@ -71,7 +74,7 @@ adService:
 cartService:
   image:
     repository: "cartservice"
-    tag: b3631cd8ed50635590d430a06451f75f592610b8
+    tag: 7f384c40a548215c0214f02b0b435d73432fb580
   create: true
   name: cartservice
   resources:
@@ -86,9 +89,11 @@ checkoutService:
   replicas: 2
   image:
     repository: "checkoutservice"
-    tag: bbe47c53c5ad6e61320d895d5170a19b664bb40d
+    tag: 7f384c40a548215c0214f02b0b435d73432fb580
   create: true
   name: checkoutservice
+  # 決済済みの注文を配送できないとき、取り消して返金するまでの時間。空なら1時間
+  refundAfter: ""
   resources:
     requests:
       cpu: 100m
@@ -97,6 +102,8 @@ checkoutService:
       cpu: 200m
       memory: 128Mi
 checkoutRedis:
+  # 接続先のURL (キーはurl) を持つSecretの名前。指定すると、クラスタ内のRedisを作らずに使う
+  existingSecret: ""
   image:
     repository: redis
     tag: "7-alpine"
@@ -111,7 +118,7 @@ checkoutRedis:
 currencyService:
   image:
     repository: "currencyservice"
-    tag: b3631cd8ed50635590d430a06451f75f592610b8
+    tag: 7f384c40a548215c0214f02b0b435d73432fb580
   create: true
   name: currencyservice
   resources:
@@ -124,7 +131,7 @@ currencyService:
 emailService:
   image:
     repository: "emailservice"
-    tag: b3631cd8ed50635590d430a06451f75f592610b8
+    tag: ac54e4682274fec3a0ae1b5ce25e75fcc0406381
   create: true
   name: emailservice
   resources:
@@ -142,7 +149,7 @@ frontend:
     latencyThresholdMs: "500.0"
   image:
     repository: "frontend"
-    tag: 82eb592d379c6468952bc71633a9deb6551ecee1
+    tag: 7f384c40a548215c0214f02b0b435d73432fb580
   create: true
   name: frontend
   externalService: true
@@ -169,7 +176,7 @@ frontend:
 loadGenerator:
   image:
     repository: "loadgenerator"
-    tag: b3631cd8ed50635590d430a06451f75f592610b8
+    tag: b8e9c3860b4434f130630504b91fcfadef6e8f4d
   create: true
   name: loadgenerator
   checkFrontendInitContainer: true
@@ -184,7 +191,7 @@ paymentService:
   replicas: 2
   image:
     repository: "paymentservice"
-    tag: 29a83010004aa3b06cefcdc1505dfdf2b2e84076
+    tag: 7f384c40a548215c0214f02b0b435d73432fb580
   create: true
   name: paymentservice
   resources:
@@ -195,6 +202,8 @@ paymentService:
       cpu: 200m
       memory: 256Mi
 paymentRedis:
+  # 接続先のURL (キーはurl) を持つSecretの名前。指定すると、クラスタ内のRedisを作らずに使う
+  existingSecret: ""
   image:
     repository: redis
     tag: "7-alpine"
@@ -210,7 +219,7 @@ productCatalogService:
   replicas: 2
   image:
     repository: "productcatalogservice"
-    tag: b3631cd8ed50635590d430a06451f75f592610b8
+    tag: 7f384c40a548215c0214f02b0b435d73432fb580
   create: true
   name: productcatalogservice
   # Specifies an extra latency to any request on productcatalogservice, by default no extra latency.
@@ -226,7 +235,7 @@ recommendationService:
   replicas: 2
   image:
     repository: "recommendationservice"
-    tag: b3631cd8ed50635590d430a06451f75f592610b8
+    tag: 217159a7a8803abef9386d8f4d013bb0539b846e
   create: true
   name: recommendationservice
   resources:
@@ -239,7 +248,7 @@ recommendationService:
 shippingService:
   image:
     repository: "shippingservice"
-    tag: b3631cd8ed50635590d430a06451f75f592610b8
+    tag: 7f384c40a548215c0214f02b0b435d73432fb580
   create: true
   name: shippingservice
   resources:
@@ -269,7 +278,7 @@ cartDatabase:
 shoppingAssistantService:
   image:
     repository: "shoppingassistantservice"
-    tag: b3631cd8ed50635590d430a06451f75f592610b8
+    tag: b8e9c3860b4434f130630504b91fcfadef6e8f4d
   create: false
   name: shoppingassistantservice
 
@@ -341,6 +350,10 @@ slos:
 
 istioRevision: 1-30
 
+namespace:
+  # Specifies if the Namespace of the release is created by this chart.
+  create: true
+
 resilience:
   defaults:
     destinationRule:
@@ -400,19 +413,22 @@ resilience:
     checkoutservice:
       enabled: true
       virtualService:
-        timeout: 1s
+        # paymentserviceの全体 (4s) を待てる長さにする。checkoutserviceが決済後の処理を
+        # 続ける上限 (10s、orderCompletionTimeout) よりは短くする
+        timeout: 8s
         retries:
           attempts: 1
-          perTryTimeout: 200ms
+          perTryTimeout: 5s
           retryOn: "connect-failure,refused-stream,unavailable,reset"
 
     paymentservice:
       enabled: true
       virtualService:
-        timeout: 1s
+        # 短く打ち切ると、決済は成功したのに結果を受け取れなくなる
+        timeout: 4s
         retries:
           attempts: 1
-          perTryTimeout: 200ms
+          perTryTimeout: 2s
           retryOn: "connect-failure,refused-stream,unavailable,reset"
 
 prEnvironment:

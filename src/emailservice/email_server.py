@@ -110,6 +110,11 @@ class DummyEmailService(BaseEmailService):
     logger.info('A request to send order confirmation email to {} has been received.'.format(request.email))
     return demo_pb2.Empty()
 
+  def SendOrderCancellation(self, request, context):
+    logger.info('A request to tell the customer that order {} was canceled and refunded ({}) has been received.'.format(
+      request.order.order_id, request.refund_id))
+    return demo_pb2.Empty()
+
 class HealthCheck():
   def Check(self, request, context):
     return health_pb2.HealthCheckResponse(

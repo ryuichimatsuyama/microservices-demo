@@ -4,6 +4,9 @@
     'schedule:earlyMondays',
   ],
 
+  // 本番が使うのはdatadogブランチ。mainだけを見ると、本番の部品が古いまま残る
+  baseBranchPatterns: ['datadog'],
+
   'pip-compile': {
     enabled: true,
     managerFilePatterns: [
@@ -62,9 +65,9 @@
 
       minimumReleaseAge: '0 days',
 
+      // releaseを付けると、クラスタにPR専用の環境が作られて費用がかかる。必要なときに手で付ける
       labels: [
         'renovate',
-        'release',
       ],
 
       commitMessageTopic: 'Online Boutique release',

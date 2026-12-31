@@ -169,7 +169,9 @@ func main() {
 	var handler http.Handler = r
 	handler = &logHandler{log: log, next: handler}     // add logging
 	handler = ensureSessionID(handler)                 // add session ID
-	handler = otelhttp.NewHandler(handler, "frontend") // add OTel tracing
+	// add OTel tracing. otelhttp v0.70以降の既定ではspan名がHTTPメソッドになるため、固定する
+	handler = otelhttp.NewHandler(handler, "frontend", otelhttp.WithSpanNameFormatter(
+		func(operation string, _ *http.Request) string { return operation }))
 
 	log.Infof("starting server on %s:%s", addr, srvPort)
 	log.Fatal(http.ListenAndServe(addr+":"+srvPort, handler))

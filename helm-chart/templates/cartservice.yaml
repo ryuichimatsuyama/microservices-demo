@@ -90,6 +90,7 @@ spec:
           initialDelaySeconds: 15
           grpc:
             port: 7070
+            service: readiness
         livenessProbe:
           initialDelaySeconds: 15
           periodSeconds: 10

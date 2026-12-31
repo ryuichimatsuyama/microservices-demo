@@ -55,16 +55,27 @@ spec:
             name: {{ .Values.checkoutService.name }}
             routes:
               - primary
+      # 待機中も新しい版の失敗を見張り、判定の段階を待たずに元の版へ戻す
+      analysis:
+        startingStep: 1
+        templates:
+          - templateName: checkout-watch
       steps:
         - setWeight: 20
         - pause:
-            duration: 2m
+            duration: 5m
+        - analysis:
+            templates:
+              - templateName: checkout-traffic
         - analysis:
             templates:
               - templateName: checkout-availability
         - setWeight: 50
         - pause:
-            duration: 2m
+            duration: 5m
+        - analysis:
+            templates:
+              - templateName: checkout-traffic
         - analysis:
             templates:
               - templateName: checkout-availability
@@ -77,9 +88,13 @@ spec:
 
   template:
     metadata:
+      annotations:
+        # 停止時に、処理中の注文が終わる前に通信を切らない (shutdown.goの待ち時間の合計15秒より長くする)
+        proxy.istio.io/config: '{"terminationDrainDuration": "20s"}'
       labels:
         app: {{ .Values.checkoutService.name }}
     spec:
+      terminationGracePeriodSeconds: 40
       {{- if .Values.serviceAccounts.create }}
       serviceAccountName: {{ .Values.checkoutService.name }}
       {{- else }}
@@ -119,7 +134,18 @@ spec:
             service: ""
         env:
         - name: CHECKOUT_REDIS_ADDR
+          {{- if .Values.checkoutRedis.existingSecret }}
+          valueFrom:
+            secretKeyRef:
+              name: {{ .Values.checkoutRedis.existingSecret }}
+              key: url
+          {{- else }}
           value: "redis-checkout:6379"
+          {{- end }}
+        {{- with .Values.checkoutService.refundAfter }}
+        - name: ORDER_REFUND_AFTER
+          value: {{ . | quote }}
+        {{- end }}
         - name: PORT
           value: "5050"
         - name: PRODUCT_CATALOG_SERVICE_ADDR
@@ -278,6 +304,7 @@ spec:
         ports:
         - "5050"
 {{- end }}
+{{- if not .Values.checkoutRedis.existingSecret }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -315,4 +342,5 @@ spec:
     - name: redis
       port: {{ .Values.checkoutRedis.port }}
       targetPort: redis
+{{- end }}
 {{- end }}

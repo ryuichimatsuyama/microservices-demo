@@ -23,18 +23,23 @@ namespace cartservice.services
 {
     internal class HealthCheckService : HealthBase
     {
-        private ICartStore _cartStore { get; }
+        // readinessProbeだけがこの名前を付ける。livenessProbeは準備運転の完了を待たない
+        private const string Readiness = "readiness";
 
-        public HealthCheckService (ICartStore cartStore) 
+        private ICartStore _cartStore { get; }
+        private readonly Warmup _warmup;
+
+        public HealthCheckService (ICartStore cartStore, Warmup warmup) 
         {
             _cartStore = cartStore;
+            _warmup = warmup;
         }
 
         public override Task<HealthCheckResponse> Check(HealthCheckRequest request, ServerCallContext context)
         {
             Console.WriteLine ("Checking CartService Health");
             return Task.FromResult(new HealthCheckResponse {
-                Status = _cartStore.Ping() ? HealthCheckResponse.Types.ServingStatus.Serving : HealthCheckResponse.Types.ServingStatus.NotServing
+                Status = _cartStore.Ping() && (request.Service != Readiness || _warmup.Done) ? HealthCheckResponse.Types.ServingStatus.Serving : HealthCheckResponse.Types.ServingStatus.NotServing
             });
         }
     }

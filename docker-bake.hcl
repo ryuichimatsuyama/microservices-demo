@@ -76,6 +76,8 @@ target "productcatalogservice" {
 target "currencyservice" {
   context = "./src/currencyservice"
   dockerfile = "Dockerfile"
+  # キャッシュが残るとapk upgradeが実行されず、OSの脆弱性の修正が入らない
+  no-cache-filter = ["final"]
   tags = ["ghcr.io/ryuichimatsuyama/currencyservice:${TAG}"]
 
   cache-from = [
@@ -127,6 +129,8 @@ target "shippingservice" {
 target "emailservice" {
   context = "./src/emailservice"
   dockerfile = "Dockerfile"
+  # キャッシュが残るとapk upgradeが実行されず、OSの脆弱性の修正が入らない
+  no-cache-filter = ["final"]
   tags = ["ghcr.io/ryuichimatsuyama/emailservice:${TAG}"]
 
   cache-from = [
@@ -161,6 +165,8 @@ target "checkoutservice" {
 target "recommendationservice" {
   context = "./src/recommendationservice"
   dockerfile = "Dockerfile"
+  # キャッシュが残るとapk upgradeが実行されず、OSの脆弱性の修正が入らない
+  no-cache-filter = ["final"]
   tags = ["ghcr.io/ryuichimatsuyama/recommendationservice:${TAG}"]
 
   cache-from = [
@@ -178,6 +184,8 @@ target "recommendationservice" {
 target "adservice" {
   context = "./src/adservice"
   dockerfile = "Dockerfile"
+  # キャッシュが残るとOSの更新が実行されず、脆弱性の修正が入らない
+  no-cache-filter = ["final"]
   tags = ["ghcr.io/ryuichimatsuyama/adservice:${TAG}"]
 
   cache-from = [
@@ -195,6 +203,8 @@ target "adservice" {
 target "shoppingassistantservice" {
   context = "./src/shoppingassistantservice"
   dockerfile = "Dockerfile"
+  # キャッシュが残るとOSの更新が実行されず、脆弱性の修正が入らない
+  no-cache-filter = ["final"]
   tags = ["ghcr.io/ryuichimatsuyama/shoppingassistantservice:${TAG}"]
 
   cache-from = [
@@ -212,6 +222,8 @@ target "shoppingassistantservice" {
 target "loadgenerator" {
   context = "./src/loadgenerator"
   dockerfile = "Dockerfile"
+  # キャッシュが残るとOSの更新が実行されず、脆弱性の修正が入らない
+  no-cache-filter = ["final"]
   tags = ["ghcr.io/ryuichimatsuyama/loadgenerator:${TAG}"]
 
   cache-from = [

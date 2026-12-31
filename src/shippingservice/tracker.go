@@ -15,6 +15,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 	"math/rand"
 )
@@ -28,6 +30,18 @@ func CreateTrackingId(salt string) string {
 		getRandomNumber(3),
 		len(salt)/2,
 		getRandomNumber(7),
+	)
+}
+
+// TrackingIdForKey always returns the same tracking ID for the same order, so that
+// a retry whose earlier response was lost does not become a second shipment.
+func TrackingIdForKey(salt, key string) string {
+	h := sha256.Sum256([]byte(key))
+	n := func(i int, max uint64) uint64 { return binary.BigEndian.Uint64(h[i*8:]) % max }
+	return fmt.Sprintf("%c%c-%d%03d-%d%07d",
+		'A'+rune(n(0, 26)), 'A'+rune(n(1, 26)),
+		len(salt), n(2, 1000),
+		len(salt)/2, n(3, 10000000),
 	)
 }
 

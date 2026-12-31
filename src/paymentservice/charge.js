@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+const grpc = require('@grpc/grpc-js');
 const cardValidator = require('simple-card-validator');
 const { v4: uuidv4 } = require('uuid');
 const pino = require('pino');
@@ -30,7 +31,8 @@ const logger = pino({
 class CreditCardError extends Error {
   constructor (message) {
     super(message);
-    this.code = 400; // Invalid argument error
+    // カード側の問題なので、サービスの障害(INTERNAL)と区別できるコードで返す
+    this.code = grpc.status.INVALID_ARGUMENT;
   }
 }
 
@@ -61,6 +63,8 @@ class ExpiredCreditCard extends CreditCardError {
 module.exports = function charge (request) {
   const { amount, credit_card: creditCard } = request;
   const cardNumber = creditCard.credit_card_number;
+  // simple-card-validatorは空の番号で、コードのない例外を投げる
+  if (!cardNumber) { throw new InvalidCreditCard(); }
   const cardInfo = cardValidator(cardNumber);
   const {
     card_type: cardType,

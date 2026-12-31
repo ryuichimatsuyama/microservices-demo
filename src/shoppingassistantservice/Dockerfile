@@ -27,7 +27,7 @@ RUN apt-get -qq update \
 COPY requirements.txt .
 RUN pip install -r requirements.txt
 
-FROM base
+FROM base AS final
 # Enable unbuffered logging
 ENV PYTHONUNBUFFERED=1
 
