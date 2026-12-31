@@ -118,7 +118,7 @@ checkoutRedis:
 currencyService:
   image:
     repository: "currencyservice"
-    tag: 217159a7a8803abef9386d8f4d013bb0539b846e
+    tag: 7f384c40a548215c0214f02b0b435d73432fb580
   create: true
   name: currencyservice
   resources:
@@ -219,7 +219,7 @@ productCatalogService:
   replicas: 2
   image:
     repository: "productcatalogservice"
-    tag: 217159a7a8803abef9386d8f4d013bb0539b846e
+    tag: 7f384c40a548215c0214f02b0b435d73432fb580
   create: true
   name: productcatalogservice
   # Specifies an extra latency to any request on productcatalogservice, by default no extra latency.
@@ -248,7 +248,7 @@ recommendationService:
 shippingService:
   image:
     repository: "shippingservice"
-    tag: 8add188180ab3bb2e4c94ba11c56446a6c030cee
+    tag: 7f384c40a548215c0214f02b0b435d73432fb580
   create: true
   name: shippingservice
   resources:
