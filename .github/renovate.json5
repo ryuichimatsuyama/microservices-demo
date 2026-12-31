@@ -19,7 +19,7 @@
   },
 
   constraints: {
-    python: '3.14.6',
+    python: '3.14.11',
   },
 
   kubernetes: {
@@ -64,6 +64,9 @@
       schedule: ['at any time'],
 
       minimumReleaseAge: '0 days',
+
+      // 全サービスが自分のタグを指定していて、この既定のタグは使われない。mainへのマージのたびにPRができるため止める
+      enabled: false,
 
       // releaseを付けると、クラスタにPR専用の環境が作られて費用がかかる。必要なときに手で付ける
       labels: [
