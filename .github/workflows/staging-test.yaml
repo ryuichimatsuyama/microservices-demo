@@ -2,6 +2,7 @@ name: PR Environment Test
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
     branches:
       - main
 
@@ -12,6 +13,8 @@ permissions:
 jobs:
   verify-pr-environment:
     name: E2E - Purchase Flow
+    # PR専用の環境は、releaseラベルがあるときだけ作られる(argocd/app-of-apps/staging.yaml)
+    if: contains(github.event.pull_request.labels.*.name, 'release')
     runs-on: ubuntu-24.04
 
     steps:
@@ -315,7 +318,7 @@ jobs:
           fi
 
           # Payment summary
-          if ! grep -Fq "THIS_SHOULD_NEVER_EXIST" /tmp/order.html; then
+          if ! grep -Fq "Total Paid" /tmp/order.html; then
             echo "ERROR: Total Paid section was not found."
             exit 1
           fi
