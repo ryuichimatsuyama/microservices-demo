@@ -72,5 +72,18 @@
 
       commitMessageTopic: 'Online Boutique release',
     },
+    {
+      // Maven Centralは、共用のRenovateからの照会を毎回429で断る。1つでも調べられないと、
+      // まとめた更新がすべて止まるため、Googleが公開しているミラーで調べる
+      matchManagers: ['gradle'],
+      matchDatasources: ['maven'],
+      matchPackageNames: ['!/gradle\\.plugin$/'],
+      registryUrls: ['https://maven-central.storage-download.googleapis.com/maven2/'],
+    },
+    {
+      // 共有の設定は小さな更新を自動でマージする。datadogは本番のブランチなので、人が確認する
+      matchPackageNames: ['*'],
+      automerge: false,
+    },
   ],
 }
