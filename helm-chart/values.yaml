@@ -149,7 +149,7 @@ frontend:
     latencyThresholdMs: "500.0"
   image:
     repository: "frontend"
-    tag: ac54e4682274fec3a0ae1b5ce25e75fcc0406381
+    tag: 9484cd3c092636d25ca6e32d69eb548a4b359bfc
   create: true
   name: frontend
   externalService: true
