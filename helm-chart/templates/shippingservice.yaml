@@ -44,6 +44,9 @@ spec:
       labels:
         app: {{ .Values.shippingService.name }}
     spec:
+      {{- with include "topologySpread" (dict "root" $ "service" .Values.shippingService) }}
+      {{- . | trim | nindent 6 }}
+      {{- end }}
       {{- if .Values.serviceAccounts.create }}
       serviceAccountName: {{ .Values.shippingService.name }}
       {{- else }}

@@ -46,6 +46,9 @@ spec:
       annotations:
         sidecar.istio.io/rewriteAppHTTPProbers: "true"
     spec:
+      {{- with include "topologySpread" (dict "root" $ "service" .Values.frontend) }}
+      {{- . | trim | nindent 6 }}
+      {{- end }}
       {{- if .Values.serviceAccounts.create }}
       serviceAccountName: {{ .Values.frontend.name }}
       {{- else }}

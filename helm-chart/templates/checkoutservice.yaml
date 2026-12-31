@@ -95,6 +95,9 @@ spec:
         app: {{ .Values.checkoutService.name }}
     spec:
       terminationGracePeriodSeconds: 40
+      {{- with include "topologySpread" (dict "root" $ "service" .Values.checkoutService "hashLabel" (ternary "rollouts-pod-template-hash" "pod-template-hash" .Values.argoRollouts.enabled)) }}
+      {{- . | trim | nindent 6 }}
+      {{- end }}
       {{- if .Values.serviceAccounts.create }}
       serviceAccountName: {{ .Values.checkoutService.name }}
       {{- else }}
