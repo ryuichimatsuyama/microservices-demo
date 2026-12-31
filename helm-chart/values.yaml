@@ -77,7 +77,7 @@ adService:
 cartService:
   image:
     repository: "cartservice"
-    tag: 7f384c40a548215c0214f02b0b435d73432fb580
+    tag: 258393905b84cc00c8a5649bcd7cc61efa468b03
   create: true
   name: cartservice
   resources:
