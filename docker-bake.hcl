@@ -22,6 +22,7 @@ group "default" {
 # ----------------------
 # Frontend
 # ----------------------
+# キャッシュの保存に失敗しても、イメージには影響しないため、ビルドは続ける (ignore-error)
 target "frontend" {
   context = "./src/frontend"
   dockerfile = "Dockerfile"
@@ -32,7 +33,7 @@ target "frontend" {
   ]
 
   cache-to = [
-    "type=registry,ref=ghcr.io/ryuichimatsuyama/frontend:cache,mode=max"
+    "type=registry,ref=ghcr.io/ryuichimatsuyama/frontend:cache,mode=max,ignore-error=true"
   ]
 }
 
@@ -49,7 +50,7 @@ target "cartservice" {
   ]
 
   cache-to = [
-    "type=registry,ref=ghcr.io/ryuichimatsuyama/cartservice:cache,mode=max"
+    "type=registry,ref=ghcr.io/ryuichimatsuyama/cartservice:cache,mode=max,ignore-error=true"
   ]
 }
 
@@ -66,7 +67,7 @@ target "productcatalogservice" {
   ]
 
   cache-to = [
-    "type=registry,ref=ghcr.io/ryuichimatsuyama/productcatalogservice:cache,mode=max"
+    "type=registry,ref=ghcr.io/ryuichimatsuyama/productcatalogservice:cache,mode=max,ignore-error=true"
   ]
 }
 
@@ -85,7 +86,7 @@ target "currencyservice" {
   ]
 
   cache-to = [
-    "type=registry,ref=ghcr.io/ryuichimatsuyama/currencyservice:cache,mode=max"
+    "type=registry,ref=ghcr.io/ryuichimatsuyama/currencyservice:cache,mode=max,ignore-error=true"
   ]
 }
 
@@ -102,7 +103,7 @@ target "paymentservice" {
   ]
 
   cache-to = [
-    "type=registry,ref=ghcr.io/ryuichimatsuyama/paymentservice:cache,mode=max"
+    "type=registry,ref=ghcr.io/ryuichimatsuyama/paymentservice:cache,mode=max,ignore-error=true"
   ]
 }
 
@@ -119,7 +120,7 @@ target "shippingservice" {
   ]
 
   cache-to = [
-    "type=registry,ref=ghcr.io/ryuichimatsuyama/shippingservice:cache,mode=max"
+    "type=registry,ref=ghcr.io/ryuichimatsuyama/shippingservice:cache,mode=max,ignore-error=true"
   ]
 }
 
@@ -138,7 +139,7 @@ target "emailservice" {
   ]
 
   cache-to = [
-    "type=registry,ref=ghcr.io/ryuichimatsuyama/emailservice:cache,mode=max"
+    "type=registry,ref=ghcr.io/ryuichimatsuyama/emailservice:cache,mode=max,ignore-error=true"
   ]
 }
 
@@ -155,7 +156,7 @@ target "checkoutservice" {
   ]
 
   cache-to = [
-    "type=registry,ref=ghcr.io/ryuichimatsuyama/checkoutservice:cache,mode=max"
+    "type=registry,ref=ghcr.io/ryuichimatsuyama/checkoutservice:cache,mode=max,ignore-error=true"
   ]
 }
 
@@ -174,7 +175,7 @@ target "recommendationservice" {
   ]
 
   cache-to = [
-    "type=registry,ref=ghcr.io/ryuichimatsuyama/recommendationservice:cache,mode=max"
+    "type=registry,ref=ghcr.io/ryuichimatsuyama/recommendationservice:cache,mode=max,ignore-error=true"
   ]
 }
 
@@ -193,7 +194,7 @@ target "adservice" {
   ]
 
   cache-to = [
-    "type=registry,ref=ghcr.io/ryuichimatsuyama/adservice:cache,mode=max"
+    "type=registry,ref=ghcr.io/ryuichimatsuyama/adservice:cache,mode=max,ignore-error=true"
   ]
 }
 
@@ -212,7 +213,7 @@ target "shoppingassistantservice" {
   ]
 
   cache-to = [
-    "type=registry,ref=ghcr.io/ryuichimatsuyama/shoppingassistantservice:cache,mode=max"
+    "type=registry,ref=ghcr.io/ryuichimatsuyama/shoppingassistantservice:cache,mode=max,ignore-error=true"
   ]
 }
 
@@ -231,7 +232,7 @@ target "loadgenerator" {
   ]
 
   cache-to = [
-    "type=registry,ref=ghcr.io/ryuichimatsuyama/loadgenerator:cache,mode=max"
+    "type=registry,ref=ghcr.io/ryuichimatsuyama/loadgenerator:cache,mode=max,ignore-error=true"
   ]
 }
 
