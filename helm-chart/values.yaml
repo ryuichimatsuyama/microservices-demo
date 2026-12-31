@@ -61,7 +61,7 @@ adService:
   image:
     registry: ghcr.io
     repository: ryuichimatsuyama/adservice
-    tag: b8e9c3860b4434f130630504b91fcfadef6e8f4d
+    tag: 7f384c40a548215c0214f02b0b435d73432fb580
   create: true
   name: adservice
   resources:
