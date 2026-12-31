@@ -125,6 +125,9 @@ jobs:
           vuln-type: 'os,library'
           severity: 'CRITICAL,HIGH'
 
+      - name: Check that the image starts
+        run: bash .github/ci/smoke-image.sh "${{ matrix.service }}" "ghcr.io/ryuichimatsuyama/${{ matrix.service }}:${{ github.sha }}"
+
       - name: Build and Push
         id: push
         # 保管先の一時的なエラーで失敗することがあるため、次の手順でもう一度だけ送る

@@ -126,7 +126,7 @@ currencyService:
   replicas: 2
   image:
     repository: "currencyservice"
-    tag: 7f384c40a548215c0214f02b0b435d73432fb580
+    tag: 7f01110f4f882e76b3dbb50038667e42a2c380c0
   create: true
   name: currencyservice
   resources:
@@ -139,7 +139,7 @@ currencyService:
 emailService:
   image:
     repository: "emailservice"
-    tag: ac54e4682274fec3a0ae1b5ce25e75fcc0406381
+    tag: 7f01110f4f882e76b3dbb50038667e42a2c380c0
   create: true
   name: emailservice
   resources:
@@ -185,7 +185,7 @@ frontend:
 loadGenerator:
   image:
     repository: "loadgenerator"
-    tag: b8e9c3860b4434f130630504b91fcfadef6e8f4d
+    tag: 7f01110f4f882e76b3dbb50038667e42a2c380c0
   create: true
   name: loadgenerator
   checkFrontendInitContainer: true
@@ -200,7 +200,7 @@ paymentService:
   replicas: 2
   image:
     repository: "paymentservice"
-    tag: 7f384c40a548215c0214f02b0b435d73432fb580
+    tag: 7f01110f4f882e76b3dbb50038667e42a2c380c0
   create: true
   name: paymentservice
   resources:
@@ -244,7 +244,7 @@ recommendationService:
   replicas: 2
   image:
     repository: "recommendationservice"
-    tag: 217159a7a8803abef9386d8f4d013bb0539b846e
+    tag: 7f01110f4f882e76b3dbb50038667e42a2c380c0
   create: true
   name: recommendationservice
   resources:
