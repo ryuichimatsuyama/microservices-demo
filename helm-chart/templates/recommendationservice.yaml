@@ -76,6 +76,12 @@ spec:
         image: {{ .Values.images.repository }}/{{ .Values.recommendationService.name }}:{{ .Values.recommendationService.image.tag | default .Chart.AppVersion }}
         ports:
         - containerPort: 8080
+        # 起動に15秒以上かかることがある。待ち受けを始める前にlivenessProbeで止められないよう、最大2分待つ
+        startupProbe:
+          periodSeconds: 2
+          failureThreshold: 60
+          grpc:
+            port: 8080
         readinessProbe:
           periodSeconds: 5
           grpc:

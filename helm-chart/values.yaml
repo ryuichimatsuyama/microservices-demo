@@ -146,7 +146,7 @@ emailService:
       cpu: 30m
       memory: 64Mi
     limits:
-      cpu: 200m
+      cpu: 500m
       memory: 128Mi
 frontend:
   replicas: 2
@@ -251,7 +251,7 @@ recommendationService:
       cpu: 30m
       memory: 128Mi
     limits:
-      cpu: 200m
+      cpu: 500m
       memory: 450Mi
 shippingService:
   replicas: 2
