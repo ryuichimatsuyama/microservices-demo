@@ -235,11 +235,16 @@ type shop struct {
 	mailed      chan string
 	onCharge    func()
 	redis       *miniredis.Miniredis
+	cartErr     error // GetCart fails with it once
 }
 
 func (s *shop) GetCart(context.Context, *pb.GetCartRequest) (*pb.Cart, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.cartErr; err != nil {
+		s.cartErr = nil
+		return nil, err
+	}
 	return &pb.Cart{Items: s.cart}, nil
 }
 
@@ -490,5 +495,30 @@ func TestPlaceOrderRejectsEmptyCart(t *testing.T) {
 	}
 	if len(s.charged) != 0 {
 		t.Errorf("charges = %v, want none", s.charged)
+	}
+}
+
+func TestPlaceOrderCanBeRetriedWhenCartIsUnreachable(t *testing.T) {
+	for cart, want := range map[codes.Code]codes.Code{
+		codes.Unavailable:      codes.Unavailable,
+		codes.DeadlineExceeded: codes.Unavailable,
+		codes.Internal:         codes.Internal,
+	} {
+		t.Run(cart.String(), func(t *testing.T) {
+			cs, s := newShop(t)
+			s.cartErr = status.Error(cart, "cart is down")
+			if _, err := cs.PlaceOrder(context.Background(), placeOrderRequest("k1")); status.Code(err) != want {
+				t.Fatalf("code = %v, want %v", status.Code(err), want)
+			}
+			if len(s.charged) != 0 {
+				t.Errorf("charges = %v, want none before the cart is read", s.charged)
+			}
+
+			resp, err := cs.PlaceOrder(context.Background(), placeOrderRequest("k1"))
+			if err != nil {
+				t.Fatalf("second attempt: %v", err)
+			}
+			s.check(t, resp)
+		})
 	}
 }

@@ -379,6 +379,8 @@ resilience:
         interval: 100ms
         baseEjectionTime: 30s
         maxEjectionPercent: 50
+        # すべてのPodが外れたら、外した分も含めて送る。0(既定)だと、戻るまで全部失敗する
+        minHealthPercent: 10
 
     virtualService:
       enabled: true
@@ -414,6 +416,18 @@ resilience:
               attempts: 1
               perTryTimeout: 1s
               retryOn: "connect-failure,refused-stream,unavailable"
+              retryIgnorePreviousHosts: true
+              backoff: 1ms
+
+          # 何度空にしても結果は同じなので、聞き直してよい。
+          # 上限がないと、止まったPodを待って、決済済みの注文の返事が遅れる
+          - name: empty-cart
+            uri: /hipstershop.CartService/EmptyCart
+            timeout: 2s
+            retries:
+              attempts: 2
+              perTryTimeout: 500ms
+              retryOn: "5xx,reset,connect-failure,refused-stream,unavailable,cancelled,deadline-exceeded"
               retryIgnorePreviousHosts: true
               backoff: 1ms
 
