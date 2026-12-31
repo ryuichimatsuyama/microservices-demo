@@ -226,6 +226,8 @@ type shop struct {
 	failShip    bool
 	loseShip    bool // shipped, but the caller never learns about it
 	shippedKeys map[string]bool
+	canceled    map[string]bool
+	noCancel    bool // shipments cannot be canceled for now
 	hangShip    bool
 	declined    bool
 	noRefund    bool
@@ -291,6 +293,9 @@ func (s *shop) ShipOrder(ctx context.Context, r *pb.ShipOrderRequest) (*pb.ShipO
 	if s.failShip {
 		return nil, status.Error(codes.Unavailable, "shipping is down")
 	}
+	if s.canceled[r.GetIdempotencyKey()] {
+		return nil, status.Error(codes.FailedPrecondition, "canceled")
+	}
 	if key := r.GetIdempotencyKey(); key == "" || !s.shippedKeys[key] {
 		s.shipped++
 		s.shippedKeys[key] = true
@@ -299,6 +304,19 @@ func (s *shop) ShipOrder(ctx context.Context, r *pb.ShipOrderRequest) (*pb.ShipO
 		return nil, status.Error(codes.Unavailable, "the response was lost")
 	}
 	return &pb.ShipOrderResponse{TrackingId: "t1"}, nil
+}
+
+func (s *shop) CancelShipment(_ context.Context, r *pb.CancelShipmentRequest) (*pb.CancelShipmentResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.noCancel {
+		return nil, status.Error(codes.Unavailable, "shipping is down")
+	}
+	if s.shippedKeys[r.GetIdempotencyKey()] {
+		return &pb.CancelShipmentResponse{ShippedTrackingId: "t1"}, nil
+	}
+	s.canceled[r.GetIdempotencyKey()] = true
+	return &pb.CancelShipmentResponse{}, nil
 }
 
 func (s *shop) SendOrderConfirmation(ctx context.Context, r *pb.SendOrderConfirmationRequest) (*pb.Empty, error) {
@@ -356,6 +374,7 @@ func newShop(t *testing.T) (*checkoutService, *shop) {
 		charged:     map[string]int64{},
 		refunded:    map[string]int64{},
 		shippedKeys: map[string]bool{},
+		canceled:    map[string]bool{},
 		redis:       miniredis.RunT(t),
 		mailGate:    make(chan struct{}),
 		mailed:      make(chan string, 10),

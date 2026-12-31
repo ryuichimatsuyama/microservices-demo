@@ -25,7 +25,7 @@ import (
 
 // TestGetQuote is a basic check on the GetQuote RPC service.
 func TestGetQuote(t *testing.T) {
-	s := server{}
+	s := server{shipments: &memoryShipments{}}
 
 	// A basic test case to test logic and protobuf interactions.
 	req := &pb.GetQuoteRequest{
@@ -58,7 +58,7 @@ func TestGetQuote(t *testing.T) {
 
 // TestGetQuoteEmptyCart verifies that an empty cart returns a zero quote.
 func TestGetQuoteEmptyCart(t *testing.T) {
-	s := server{}
+	s := server{shipments: &memoryShipments{}}
 
 	req := &pb.GetQuoteRequest{
 		Address: &pb.Address{
@@ -81,7 +81,7 @@ func TestGetQuoteEmptyCart(t *testing.T) {
 
 // TestShipOrder is a basic check on the ShipOrder RPC service.
 func TestShipOrder(t *testing.T) {
-	s := server{}
+	s := server{shipments: &memoryShipments{}}
 
 	// A basic test case to test logic and protobuf interactions.
 	req := &pb.ShipOrderRequest{
@@ -209,7 +209,7 @@ func TestQuoteString(t *testing.T) {
 func TestShipOrderIsIdempotent(t *testing.T) {
 	ship := func(key string) string {
 		t.Helper()
-		res, err := (&server{}).ShipOrder(context.Background(), &pb.ShipOrderRequest{
+		res, err := (&server{shipments: &memoryShipments{}}).ShipOrder(context.Background(), &pb.ShipOrderRequest{
 			Address:        &pb.Address{StreetAddress: "Muffin Man", City: "London"},
 			IdempotencyKey: key,
 		})

@@ -72,6 +72,16 @@ spec:
         ports:
         - containerPort: 50051
         env:
+        # 配送済みか取消済みかの記録。checkoutserviceと同じRedisを、別のキーで使う
+        - name: SHIPPING_REDIS_ADDR
+          {{- if .Values.checkoutRedis.existingSecret }}
+          valueFrom:
+            secretKeyRef:
+              name: {{ .Values.checkoutRedis.existingSecret }}
+              key: url
+          {{- else }}
+          value: "redis-checkout:6379"
+          {{- end }}
         - name: PORT
           value: "50051"
         {{- if not .Values.googleCloudOperations.profiler }}
@@ -175,6 +185,7 @@ spec:
         paths:
         - /hipstershop.ShippingService/GetQuote
         - /hipstershop.ShippingService/ShipOrder
+        - /hipstershop.ShippingService/CancelShipment
         methods:
         - POST
         ports:

@@ -88,7 +88,11 @@ func main() {
 		log.Info("Stats disabled.")
 		srv = grpc.NewServer()
 	}
-	svc := &server{}
+	store, err := newShipments(os.Getenv("SHIPPING_REDIS_ADDR"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	svc := &server{shipments: store}
 	pb.RegisterShippingServiceServer(srv, svc)
 	healthcheck := health.NewServer()
 	healthpb.RegisterHealthServer(srv, healthcheck)
@@ -104,6 +108,7 @@ func main() {
 // server controls RPC service responses.
 type server struct {
 	pb.UnimplementedShippingServiceServer
+	shipments shipments
 }
 
 // Check is for health checking.
@@ -146,7 +151,14 @@ func (s *server) ShipOrder(ctx context.Context, in *pb.ShipOrderRequest) (*pb.Sh
 	baseAddress := fmt.Sprintf("%s, %s, %s", in.Address.StreetAddress, in.Address.City, in.Address.State)
 	var id string
 	if key := in.GetIdempotencyKey(); key != "" {
-		id = TrackingIdForKey(baseAddress, key)
+		outcome, err := s.shipments.decide(ctx, key, TrackingIdForKey(baseAddress, key))
+		if err != nil {
+			return nil, status.Errorf(codes.Unavailable, "failed to record the shipment: %v", err)
+		}
+		if outcome == canceled {
+			return nil, status.Error(codes.FailedPrecondition, "the shipment was canceled")
+		}
+		id = outcome
 	} else {
 		id = CreateTrackingId(baseAddress)
 	}
@@ -156,6 +168,24 @@ func (s *server) ShipOrder(ctx context.Context, in *pb.ShipOrderRequest) (*pb.Sh
 	return &pb.ShipOrderResponse{
 		TrackingId: id,
 	}, nil
+}
+
+// CancelShipment makes sure that the order will never be shipped, or tells that it already was.
+func (s *server) CancelShipment(ctx context.Context, in *pb.CancelShipmentRequest) (*pb.CancelShipmentResponse, error) {
+	key := in.GetIdempotencyKey()
+	if key == "" {
+		return nil, status.Error(codes.InvalidArgument, "idempotency_key is required")
+	}
+	outcome, err := s.shipments.decide(ctx, key, canceled)
+	if err != nil {
+		return nil, status.Errorf(codes.Unavailable, "failed to cancel the shipment: %v", err)
+	}
+	if outcome == canceled {
+		log.Infof("[CancelShipment] canceled idempotency_key=%q", key)
+		return &pb.CancelShipmentResponse{}, nil
+	}
+	log.Warnf("[CancelShipment] already shipped idempotency_key=%q tracking_id=%q", key, outcome)
+	return &pb.CancelShipmentResponse{ShippedTrackingId: outcome}, nil
 }
 
 func initStats() {

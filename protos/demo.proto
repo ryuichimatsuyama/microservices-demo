@@ -107,6 +107,8 @@ message SearchProductsResponse {
 service ShippingService {
     rpc GetQuote(GetQuoteRequest) returns (GetQuoteResponse) {}
     rpc ShipOrder(ShipOrderRequest) returns (ShipOrderResponse) {}
+    // Makes sure that the order will never be shipped, unless it already was.
+    rpc CancelShipment(CancelShipmentRequest) returns (CancelShipmentResponse) {}
 }
 
 message GetQuoteRequest {
@@ -126,6 +128,15 @@ message ShipOrderRequest {
 
 message ShipOrderResponse {
     string tracking_id = 1;
+}
+
+message CancelShipmentRequest {
+    string idempotency_key = 1; // the key given to ShipOrder
+}
+
+message CancelShipmentResponse {
+    // Set if it was too late to cancel. Empty if the shipment is canceled.
+    string shipped_tracking_id = 1;
 }
 
 message Address {

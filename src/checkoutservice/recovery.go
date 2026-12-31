@@ -37,6 +37,9 @@ const (
 // 決済済みの注文を配送できないとき、取り消して返金するまでの時間
 var refundAfter = time.Hour
 
+// 配送の取消を確認する時間。配送の再試行と返金の時間を足しても、注文のロックより短くする
+const cancelShipmentTimeout = 5 * time.Second
+
 func resultKeyOf(key string) string { return "checkout:idempotency:" + key }
 func lockKeyOf(key string) string   { return "checkout:idempotency:lock:" + key }
 func draftKeyOf(key string) string  { return "checkout:idempotency:draft:" + key }
@@ -180,7 +183,11 @@ func (cs *checkoutService) shipAndSave(ctx context.Context, key string, order *p
 	if err != nil {
 		return nil, status.Errorf(codes.Unavailable, "shipping error: %+v", err)
 	}
+	return cs.saveResult(ctx, key, order)
+}
 
+// saveResult marks a shipped order as completed.
+func (cs *checkoutService) saveResult(ctx context.Context, key string, order *pb.OrderResult) (*pb.PlaceOrderResponse, error) {
 	response := &pb.PlaceOrderResponse{Order: order}
 	encoded, err := encodeProto(response)
 	if err == nil {
@@ -288,11 +295,26 @@ func (cs *checkoutService) recoverOrder(ctx context.Context, key string, now tim
 	}
 	if _, err := cs.shipAndSave(ctx, key, order); err != nil {
 		// 配送できないまま期限を過ぎた。配送後に結果を保存できなかった場合 (Internal) は取り消さない
-		if status.Code(err) == codes.Unavailable && age >= refundAfter {
-			log.Errorf("[recovery] giving up order_id=%q idempotency_key=%q age=%s: %v", order.GetOrderId(), key, age.Round(time.Second), err)
+		if status.Code(err) != codes.Unavailable || age < refundAfter {
+			return err
+		}
+		log.Errorf("[recovery] giving up order_id=%q idempotency_key=%q age=%s: %v", order.GetOrderId(), key, age.Round(time.Second), err)
+		// 配送の応答待ちで時間を使い切っていても、取消を確認する
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), cancelShipmentTimeout)
+		defer cancel()
+		trackingID, err := cs.cancelShipment(ctx, key)
+		if err != nil {
+			return fmt.Errorf("not refunding order_id=%q until shipping confirms that it was not shipped: %w", order.GetOrderId(), err)
+		}
+		if trackingID == "" {
 			return cs.cancelOrder(ctx, key, order, txID)
 		}
-		return err
+		log.Warnf("[recovery] already shipped order_id=%q idempotency_key=%q", order.GetOrderId(), key)
+		order.ShippingTrackingId = trackingID
+		if _, err := cs.saveResult(ctx, key, order); err != nil {
+			return err
+		}
 	}
 	log.Infof("[recovery] completed order_id=%q idempotency_key=%q", order.GetOrderId(), key)
 
@@ -310,6 +332,21 @@ func (cs *checkoutService) recoverOrder(ctx context.Context, key string, now tim
 		cs.sendConfirmationAsync(ctx, email, order)
 	}
 	return nil
+}
+
+// cancelShipment returns the tracking ID if the order was shipped after all, for
+// example when only the response was lost. Otherwise it will never be shipped.
+func (cs *checkoutService) cancelShipment(ctx context.Context, key string) (string, error) {
+	// 確認できるまで何日かかっても、決済の記録を失わない
+	if _, err := cs.redisClient.TxPipelined(ctx, func(p redis.Pipeliner) error {
+		p.Expire(ctx, pendingInfoKeyOf(key), pendingTTL)
+		p.Expire(ctx, draftKeyOf(key), pendingTTL)
+		return nil
+	}); err != nil {
+		return "", err
+	}
+	resp, err := pb.NewShippingServiceClient(cs.shippingSvcConn).CancelShipment(ctx, &pb.CancelShipmentRequest{IdempotencyKey: key})
+	return resp.GetShippedTrackingId(), err
 }
 
 func (cs *checkoutService) isCanceled(ctx context.Context, key string) (bool, error) {

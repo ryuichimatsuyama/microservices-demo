@@ -361,6 +361,69 @@ func TestRecoverDoesNotRefundShippedOrder(t *testing.T) {
 	}
 }
 
+// Shipping accepted the order, but every response was lost until the deadline.
+func TestRecoverCompletesOrderShippedWithoutResponse(t *testing.T) {
+	cs, s := newShop(t)
+	ctx := context.Background()
+	s.set(func() { s.loseShip = true })
+	if _, err := cs.PlaceOrder(ctx, placeOrderRequest("k1")); status.Code(err) != codes.Unavailable {
+		t.Fatalf("code = %v, want Unavailable", status.Code(err))
+	}
+
+	cs.recoverPending(ctx, time.Now().Add(refundAfter+recoveryDelay))
+	checkNothingPending(t, cs)
+	resp, err := cs.PlaceOrder(ctx, placeOrderRequest("k1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.check(t, resp)
+	if id := resp.GetOrder().GetShippingTrackingId(); id != "t1" {
+		t.Errorf("tracking ID = %q, want t1", id)
+	}
+	select {
+	case <-s.mailed:
+	case <-time.After(5 * time.Second):
+		t.Error("customer was not told about the completed order")
+	}
+}
+
+// Nobody knows if the order was shipped, so it is not refunded, however long it takes.
+func TestRecoverWaitsForCanceledShipment(t *testing.T) {
+	cs, s := newShop(t)
+	ctx := context.Background()
+	stopAtShipping(t, cs, s)
+	s.set(func() { s.failShip = true; s.noCancel = true })
+	now := time.Now().Add(refundAfter + recoveryDelay)
+	cs.recoverPending(ctx, now)
+	for range 2 {
+		now = now.Add(pendingTTL * 3 / 4)
+		s.redis.FastForward(pendingTTL * 3 / 4)
+		cs.recoverPending(ctx, now)
+	}
+	if len(s.refunded) != 0 || len(s.notices) != 0 || pendingCount(t, cs) != 1 {
+		t.Fatalf("refunds = %v, notices = %d, pending = %d, want only a pending order", s.refunded, len(s.notices), pendingCount(t, cs))
+	}
+
+	s.set(func() { s.noCancel = false })
+	cs.recoverPending(ctx, now.Add(2*recoveryDelay))
+	checkNothingPending(t, cs)
+	s.checkRefunded(t)
+}
+
+// checkoutservice stopped after the shipment was canceled, but before it recorded that.
+func TestRecoverRefundsAfterStoppingAtCanceledShipment(t *testing.T) {
+	cs, s := newShop(t)
+	ctx := context.Background()
+	stopAtShipping(t, cs, s)
+	s.set(func() { s.canceled["k1"] = true })
+	if _, err := cs.PlaceOrder(ctx, placeOrderRequest("k1")); err == nil {
+		t.Fatal("a canceled shipment was completed")
+	}
+	cs.recoverPending(ctx, time.Now().Add(refundAfter+2*recoveryDelay))
+	checkNothingPending(t, cs)
+	s.checkRefunded(t)
+}
+
 func TestRecoverDoesNotShipTwice(t *testing.T) {
 	cs, s := newShop(t)
 	ctx := context.Background()
