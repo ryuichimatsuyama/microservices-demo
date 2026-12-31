@@ -466,21 +466,20 @@ func (cs *checkoutService) PlaceOrder(ctx context.Context, req *pb.PlaceOrderReq
 		log.Warnf("[PlaceOrder] order_id=%q: %v", order.GetOrderId(), err)
 	}
 
-	cs.sendConfirmationAsync(ctx, req.Email, order)
+	cs.sendConfirmationAsync(ctx, idempotencyKey, req.Email, order)
 
 	return response, nil
 }
 
 // sendConfirmationAsync does not make the caller wait for a slow email service.
-func (cs *checkoutService) sendConfirmationAsync(ctx context.Context, email string, order *pb.OrderResult) {
+// If it fails, recoverMails sends the email later.
+func (cs *checkoutService) sendConfirmationAsync(ctx context.Context, key, email string, order *pb.OrderResult) {
 	go func() {
 		mailCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), orderCompletionTimeout)
 		defer cancel()
-		if err := cs.sendOrderConfirmation(mailCtx, email, order); err != nil {
-			log.Warnf("failed to send order confirmation order_id=%q: %+v", order.GetOrderId(), err)
-			return
+		if err := cs.sendMail(mailCtx, key, email, order); err != nil {
+			log.Warnf("failed to send order confirmation order_id=%q, will try again: %+v", order.GetOrderId(), err)
 		}
-		log.Infof("order confirmation email sent order_id=%q", order.GetOrderId())
 	}()
 }
 

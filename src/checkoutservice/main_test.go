@@ -236,6 +236,7 @@ type shop struct {
 	onCharge    func()
 	redis       *miniredis.Miniredis
 	cartErr     error // GetCart fails with it once
+	mailDown    bool
 }
 
 func (s *shop) GetCart(context.Context, *pb.GetCartRequest) (*pb.Cart, error) {
@@ -325,6 +326,12 @@ func (s *shop) CancelShipment(_ context.Context, r *pb.CancelShipmentRequest) (*
 }
 
 func (s *shop) SendOrderConfirmation(ctx context.Context, r *pb.SendOrderConfirmationRequest) (*pb.Empty, error) {
+	s.mu.Lock()
+	down := s.mailDown
+	s.mu.Unlock()
+	if down {
+		return nil, status.Error(codes.Unavailable, "email down")
+	}
 	s.mailed <- r.GetEmail()
 	select {
 	case <-s.mailGate:
