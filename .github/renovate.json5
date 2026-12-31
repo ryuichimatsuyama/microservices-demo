@@ -65,9 +65,9 @@
 
       minimumReleaseAge: '0 days',
 
+      // releaseを付けると、クラスタにPR専用の環境が作られて費用がかかる。必要なときに手で付ける
       labels: [
         'renovate',
-        'release',
       ],
 
       commitMessageTopic: 'Online Boutique release',
