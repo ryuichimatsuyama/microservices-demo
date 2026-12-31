@@ -67,7 +67,7 @@ adService:
   image:
     registry: ghcr.io
     repository: ryuichimatsuyama/adservice
-    tag: 7f384c40a548215c0214f02b0b435d73432fb580
+    tag: 48013f69dcb9666a412bf533b2ff0b111c4e0bce
   create: true
   name: adservice
   resources:
@@ -96,7 +96,7 @@ checkoutService:
   replicas: 2
   image:
     repository: "checkoutservice"
-    tag: 6b77042474d9a53f0623cc16c904cd793065503a
+    tag: 48013f69dcb9666a412bf533b2ff0b111c4e0bce
   create: true
   name: checkoutservice
   # 決済済みの注文を配送できないとき、取り消して返金するまでの時間。空なら1時間
@@ -158,7 +158,7 @@ frontend:
     latencyThresholdMs: "500.0"
   image:
     repository: "frontend"
-    tag: 7f384c40a548215c0214f02b0b435d73432fb580
+    tag: 48013f69dcb9666a412bf533b2ff0b111c4e0bce
   create: true
   name: frontend
   externalService: true
@@ -228,7 +228,7 @@ productCatalogService:
   replicas: 2
   image:
     repository: "productcatalogservice"
-    tag: 7f384c40a548215c0214f02b0b435d73432fb580
+    tag: 48013f69dcb9666a412bf533b2ff0b111c4e0bce
   create: true
   name: productcatalogservice
   # Specifies an extra latency to any request on productcatalogservice, by default no extra latency.
@@ -258,7 +258,7 @@ shippingService:
   replicas: 2
   image:
     repository: "shippingservice"
-    tag: 7f384c40a548215c0214f02b0b435d73432fb580
+    tag: 48013f69dcb9666a412bf533b2ff0b111c4e0bce
   create: true
   name: shippingservice
   resources:
