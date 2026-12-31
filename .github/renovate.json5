@@ -85,5 +85,24 @@
       matchPackageNames: ['*'],
       automerge: false,
     },
+    {
+      // currencyserviceとpaymentserviceは、Node.js 24で作った部品を、alpineのnodejsで動かす。
+      // alpine 3.25のnodejsは26なので、ビルドの版と一緒に上げる
+      matchDatasources: ['docker'],
+      matchPackageNames: ['alpine'],
+      allowedVersions: '<3.25',
+    },
+    {
+      // Python 3.15では入らない部品がある。Dockerfileのpython3.14のパスも一緒に直す必要がある
+      matchPackageNames: ['python'],
+      allowedVersions: '<3.15',
+    },
+    {
+      // 1.x/2.xと0.xの版は対になっている。別々に上げるとnpm installが失敗する
+      matchDatasources: ['npm'],
+      matchPackageNames: ['@opentelemetry/**'],
+      groupName: 'opentelemetry-js',
+      separateMajorMinor: false,
+    },
   ],
 }
