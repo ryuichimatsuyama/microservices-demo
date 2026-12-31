@@ -75,7 +75,7 @@ adService:
       cpu: 50m
       memory: 180Mi
     limits:
-      cpu: 300m
+      cpu: 500m
       memory: 300Mi
 cartService:
   image:
@@ -88,7 +88,8 @@ cartService:
       cpu: 50m
       memory: 128Mi
     limits:
-      cpu: 300m
+      # 起動直後は処理が重く、0.3コアだと再起動したばかりのPodが時間切れを起こした
+      cpu: "1"
       memory: 256Mi
   replicas: 2
 checkoutService:
@@ -133,7 +134,7 @@ currencyService:
       cpu: 30m
       memory: 128Mi
     limits:
-      cpu: 200m
+      cpu: 500m
       memory: 256Mi
 emailService:
   image:
@@ -179,7 +180,7 @@ frontend:
       cpu: 50m
       memory: 64Mi
     limits:
-      cpu: 200m
+      cpu: 500m
       memory: 128Mi
 loadGenerator:
   image:
@@ -207,7 +208,7 @@ paymentService:
       cpu: 30m
       memory: 128Mi
     limits:
-      cpu: 200m
+      cpu: 500m
       memory: 256Mi
 paymentRedis:
   # 接続先のURL (キーはurl) を持つSecretの名前。指定すると、クラスタ内のRedisを作らずに使う
