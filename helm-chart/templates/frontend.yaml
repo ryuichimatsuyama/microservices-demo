@@ -74,6 +74,11 @@ spec:
           image: {{ .Values.images.repository }}/{{ .Values.frontend.name }}:{{ .Values.frontend.image.tag | default .Chart.AppVersion }}
           ports:
           - containerPort: 8080
+          # 行き先の一覧から外れるまで待ち、処理中の画面も返し終えてから止まる
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 20
           readinessProbe:
             initialDelaySeconds: 10
             httpGet:
