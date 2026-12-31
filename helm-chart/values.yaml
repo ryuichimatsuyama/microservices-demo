@@ -379,10 +379,12 @@ resilience:
 
     virtualService:
       enabled: true
-      timeout: 500ms
+      # 1回100msでは、ノードが一瞬忙しいだけで3回とも時間切れになり、画面がエラーになった。
+      # 1回500msなら、止まったPodを避けて別のPodに聞き直しても、2秒以内に返せる
+      timeout: 2s
       retries:
         attempts: 2
-        perTryTimeout: 100ms
+        perTryTimeout: 500ms
         retryOn: "5xx,reset,connect-failure,refused-stream,unavailable,cancelled,deadline-exceeded"
         retryIgnorePreviousHosts: true
         backoff: 1ms
@@ -397,20 +399,20 @@ resilience:
         routes:
           - name: get-cart
             uri: /hipstershop.CartService/GetCart
-            timeout: 500ms
+            timeout: 2s
             retries:
               attempts: 2
-              perTryTimeout: 100ms
+              perTryTimeout: 500ms
               retryOn: "5xx,reset,connect-failure,refused-stream,unavailable,cancelled,deadline-exceeded"
               retryIgnorePreviousHosts: true
               backoff: 1ms
 
           - name: add-item
             uri: /hipstershop.CartService/AddItem
-            timeout: 500ms
+            timeout: 2s
             retries:
               attempts: 1
-              perTryTimeout: 200ms
+              perTryTimeout: 1s
               retryOn: "connect-failure,refused-stream,unavailable"
               retryIgnorePreviousHosts: true
               backoff: 1ms
