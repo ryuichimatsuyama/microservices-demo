@@ -27,6 +27,9 @@ serviceAccounts:
   annotations: {}
   # Annotations to add only for the cartservice app. This allows to follow the least privilege principle where only cartservice needs to connect to external database for example via Workload Identity.
   annotationsOnlyForCartservice: false
+podDisruptionBudgets:
+  # 2台以上あるサービスに、同時に止まるPodを1台までにする設定(PodDisruptionBudget)を作る
+  create: true
 networkPolicies:
   # Specifies if the NetworkPolicies are created or not. If true, one fine granular NetworkPolicy per app is created.
   create: false

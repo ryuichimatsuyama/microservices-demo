@@ -1,0 +1,25 @@
+{{- /*
+ノードの整理や入れ替えのときに、同じサービスのPodが同時に止まらないようにする。
+1台だけのサービスには作らない(ノードを空けられなくなるため)。
+*/ -}}
+{{- if .Values.podDisruptionBudgets.create }}
+{{- range $service := list .Values.cartService .Values.checkoutService .Values.paymentService .Values.productCatalogService .Values.recommendationService }}
+{{- if and $service.create (gt (int $service.replicas) 1) }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $service.name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    app: {{ $service.name }}
+spec:
+  maxUnavailable: 1
+  # 準備ができていないPodは、ノードの整理を妨げない
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      app: {{ $service.name }}
+{{- end }}
+{{- end }}
+{{- end }}
