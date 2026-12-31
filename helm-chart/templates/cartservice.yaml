@@ -83,7 +83,14 @@ spec:
         {{- else }}
         - name: REDIS_ADDR
         {{- end }}
+          {{- if and (eq .Values.cartDatabase.type "redis") .Values.cartDatabase.existingSecret }}
+          valueFrom:
+            secretKeyRef:
+              name: {{ .Values.cartDatabase.existingSecret }}
+              key: url
+          {{- else }}
           value: {{ .Values.cartDatabase.connectionString | quote }}
+          {{- end }}
         resources:
           {{- toYaml .Values.cartService.resources | nindent 10 }}
         readinessProbe:
