@@ -50,7 +50,7 @@ jobs:
         for GO_PACKAGE in "shippingservice" "productcatalogservice" "checkoutservice" "frontend" "frontend/validator"; do
           echo "Testing $GO_PACKAGE..."
           pushd src/$GO_PACKAGE
-          go test
+          go test -race
           popd
         done
     - uses: actions/setup-node@v4
