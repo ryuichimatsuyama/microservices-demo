@@ -20,18 +20,20 @@ on:
     paths:
       - 'helm-chart/**'
       - 'kustomize/**'
+      - '.github/ci/mock-secrets.yaml'
       - '.github/workflows/kubevious-manifests-ci.yaml'
   pull_request:
     paths:
       - 'helm-chart/**'
       - 'kustomize/**'
+      - '.github/ci/mock-secrets.yaml'
       - '.github/workflows/kubevious-manifests-ci.yaml'
 permissions:
   contents: read
 jobs:
   kubevious-manifests-ci:
     runs-on: ubuntu-24.04
-    timeout-minutes: 1
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
 
@@ -47,6 +49,21 @@ jobs:
         uses: kubevious/cli@v1.0.64
         with:
           manifests: helm-chart
+          # Argo RolloutsとIstioの種類を知らないため飛ばす。中身は下のkubeconformで検査する
+          ignore_unknown: true
+          # クラスタに別途作るSecretの代わり(値は入っていない)
+          mocks: .github/ci/mock-secrets.yaml
+
+      - name: Validate helm-chart including CRDs
+        run: |
+          mkdir -p /tmp/manifests && chmod 755 /tmp/manifests
+          helm template x helm-chart -n microservices-demo > /tmp/manifests/helm.yaml
+          docker run --rm -v /tmp/manifests:/manifests:ro \
+            ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e \
+            -strict -summary -kubernetes-version 1.36.0 \
+            -schema-location default \
+            -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/30883252474b5f2f5eba6a187d7bdc40da0678da/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+            /manifests/helm.yaml
 
       - name: Validate kustomize
         id: kustomize-validation
