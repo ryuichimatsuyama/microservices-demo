@@ -74,7 +74,7 @@ adService:
 cartService:
   image:
     repository: "cartservice"
-    tag: a8ee330194e5324d9237f72f674b4ef3870a216a
+    tag: 7f384c40a548215c0214f02b0b435d73432fb580
   create: true
   name: cartservice
   resources:
@@ -149,7 +149,7 @@ frontend:
     latencyThresholdMs: "500.0"
   image:
     repository: "frontend"
-    tag: 9484cd3c092636d25ca6e32d69eb548a4b359bfc
+    tag: 7f384c40a548215c0214f02b0b435d73432fb580
   create: true
   name: frontend
   externalService: true
@@ -191,7 +191,7 @@ paymentService:
   replicas: 2
   image:
     repository: "paymentservice"
-    tag: b63325c5270163f90d1685bc48811fd6200021ca
+    tag: 7f384c40a548215c0214f02b0b435d73432fb580
   create: true
   name: paymentservice
   resources:
