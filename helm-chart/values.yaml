@@ -248,7 +248,7 @@ recommendationService:
 shippingService:
   image:
     repository: "shippingservice"
-    tag: db8e5744e5f8c0d70119df78107b072f683fc4d2
+    tag: 8add188180ab3bb2e4c94ba11c56446a6c030cee
   create: true
   name: shippingservice
   resources:
