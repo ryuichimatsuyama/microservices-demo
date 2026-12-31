@@ -19,7 +19,7 @@
 images:
   repository: ghcr.io/ryuichimatsuyama
   # renovate: datasource=docker depName=ghcr.io/ryuichimatsuyama/release
-  tag: "v2027.01.01-033731-39bf1df"
+  tag: "v2027.01.01-040709-e7e4e30"
 serviceAccounts:
   # Specifies whether service accounts should be created.
   create: true
