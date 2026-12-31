@@ -44,12 +44,15 @@ spec:
       labels:
         app: {{ .Values.paymentService.name }}
     spec:
+      {{- with include "topologySpread" (dict "root" $ "service" .Values.paymentService) }}
+      {{- . | trim | nindent 6 }}
+      {{- end }}
       {{- if .Values.serviceAccounts.create }}
       serviceAccountName: {{ .Values.paymentService.name }}
       {{- else }}
       serviceAccountName: default
       {{- end }}
-      terminationGracePeriodSeconds: 5
+      terminationGracePeriodSeconds: 30
       {{- if .Values.securityContext.enable }}
       securityContext:
         fsGroup: 1000
@@ -128,6 +131,11 @@ spec:
             port: 50051
         resources:
           {{- toYaml .Values.paymentService.resources | nindent 10 }}
+        # 行き先の一覧から外れるまで待ち、処理中のリクエストも返し終えてから止まる
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 15
 ---
 apiVersion: v1
 kind: Service

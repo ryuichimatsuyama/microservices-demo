@@ -23,16 +23,32 @@ namespace cartservice.cartstore
 {
     public class RedisCartStore : ICartStore
     {
-        private readonly IDistributedCache _cache;
+        // この期間使われなかったカートは消える
+        private static readonly DistributedCacheEntryOptions Expiration = new() { SlidingExpiration = TimeSpan.FromDays(7) };
+        // IDはブラウザから届くため、長さを制限する。通常はUUIDの36文字
+        private const int MaxUserIdLength = 128;
 
-        public RedisCartStore(IDistributedCache cache)
+        private readonly IDistributedCache _cache;
+        private readonly IMemoryGuard _guard;
+
+        public RedisCartStore(IDistributedCache cache, IMemoryGuard guard = null)
         {
             _cache = cache;
+            _guard = guard;
         }
 
         public async Task AddItemAsync(string userId, string productId, int quantity)
         {
             Console.WriteLine($"AddItemAsync called with userId={userId}, productId={productId}, quantity={quantity}");
+
+            if (userId.Length > MaxUserIdLength)
+            {
+                throw new RpcException(new Status(StatusCode.InvalidArgument, "user ID is too long"));
+            }
+            if (_guard != null && !await _guard.HasRoomAsync())
+            {
+                throw new RpcException(new Status(StatusCode.ResourceExhausted, "cart storage is full"));
+            }
 
             try
             {
@@ -57,7 +73,7 @@ namespace cartservice.cartstore
                         existingItem.Quantity += quantity;
                     }
                 }
-                await _cache.SetAsync(userId, cart.ToByteArray());
+                await _cache.SetAsync(userId, cart.ToByteArray(), Expiration);
             }
             catch (Exception ex)
             {
@@ -71,8 +87,7 @@ namespace cartservice.cartstore
 
             try
             {
-                var cart = new Hipstershop.Cart();
-                await _cache.SetAsync(userId, cart.ToByteArray());
+                await _cache.RemoveAsync(userId);
             }
             catch (Exception ex)
             {

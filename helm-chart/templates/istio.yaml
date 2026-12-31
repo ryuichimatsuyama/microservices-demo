@@ -26,6 +26,7 @@ spec:
       {{- end }}
 
       maxEjectionPercent: {{ $.Values.resilience.defaults.destinationRule.outlierDetection.maxEjectionPercent }}
+      minHealthPercent: {{ $.Values.resilience.defaults.destinationRule.outlierDetection.minHealthPercent }}
 {{- end }}
 
 {{- if and $svc.enabled $.Values.resilience.defaults.virtualService.enabled }}

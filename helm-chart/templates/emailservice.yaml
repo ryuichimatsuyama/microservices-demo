@@ -48,7 +48,7 @@ spec:
       {{- else }}
       serviceAccountName: default
       {{- end }}
-      terminationGracePeriodSeconds: 5
+      terminationGracePeriodSeconds: 30
       {{- if .Values.securityContext.enable }}
       securityContext:
         fsGroup: 1000
@@ -89,6 +89,12 @@ spec:
         - name: DISABLE_PROFILER
           value: "1"
         {{- end }}
+        # 起動に15秒以上かかることがある。待ち受けを始める前にlivenessProbeで止められないよう、最大2分待つ
+        startupProbe:
+          periodSeconds: 2
+          failureThreshold: 60
+          grpc:
+            port: 8080
         readinessProbe:
           periodSeconds: 5
           grpc:
@@ -99,6 +105,11 @@ spec:
             port: 8080
         resources:
           {{- toYaml .Values.emailService.resources | nindent 10 }}
+        # 行き先の一覧から外れるまで待ち、処理中のリクエストも返し終えてから止まる
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 15
 ---
 apiVersion: v1
 kind: Service

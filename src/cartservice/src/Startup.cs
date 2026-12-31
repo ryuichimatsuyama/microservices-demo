@@ -1,4 +1,5 @@
 using System;
+using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.AspNetCore.Hosting;
@@ -10,6 +11,7 @@ using Microsoft.Extensions.Hosting;
 using cartservice.cartstore;
 using cartservice.services;
 using Microsoft.Extensions.Caching.StackExchangeRedis;
+using StackExchange.Redis;
 
 namespace cartservice
 {
@@ -33,10 +35,16 @@ namespace cartservice
 
             if (!string.IsNullOrEmpty(redisAddress))
             {
+                var redis = new Lazy<Task<IConnectionMultiplexer>>(async () =>
+                    await ConnectionMultiplexer.ConnectAsync(RedisConnection.Parse(redisAddress)));
                 services.AddStackExchangeRedisCache(options =>
                 {
-                    options.Configuration = redisAddress;
+                    options.ConnectionMultiplexerFactory = () => redis.Value;
+                    // 注文と決済の記録と同じRedisでも、キーが重ならないようにする
+                    options.InstanceName = "cart:";
                 });
+                services.AddSingleton<IMemoryGuard>(_ => new RedisMemoryGuard(
+                    async () => (string)await (await redis.Value).GetDatabase().ExecuteAsync("INFO", "memory"), TimeProvider.System));
                 services.AddSingleton<ICartStore, RedisCartStore>();
             }
             else if (!string.IsNullOrEmpty(spannerProjectId) || !string.IsNullOrEmpty(spannerConnectionString))

@@ -126,6 +126,23 @@ jobs:
           severity: 'CRITICAL,HIGH'
 
       - name: Build and Push
+        id: push
+        # 保管先の一時的なエラーで失敗することがあるため、次の手順でもう一度だけ送る
+        continue-on-error: true
+        uses: docker/bake-action@v7
+        with:
+          files: docker-bake.hcl
+          targets: ${{ matrix.service }}
+          push: true
+        env:
+          TAG: ${{ github.sha }}
+
+      - name: Wait before retrying the push
+        if: steps.push.outcome == 'failure'
+        run: sleep 30
+
+      - name: Build and Push (retry)
+        if: steps.push.outcome == 'failure'
         uses: docker/bake-action@v7
         with:
           files: docker-bake.hcl

@@ -19,7 +19,7 @@
 images:
   repository: ghcr.io/ryuichimatsuyama
   # renovate: datasource=docker depName=ghcr.io/ryuichimatsuyama/release
-  tag: "v2026.09.18-121334-ac9bd16"
+  tag: "v2026.12.31-141727-28e96f7"
 serviceAccounts:
   # Specifies whether service accounts should be created.
   create: true
@@ -27,6 +27,12 @@ serviceAccounts:
   annotations: {}
   # Annotations to add only for the cartservice app. This allows to follow the least privilege principle where only cartservice needs to connect to external database for example via Workload Identity.
   annotationsOnlyForCartservice: false
+# 2台以上のサービスを別々のAZに分ける。AZが1つの環境では起動できなくなるため、本番だけで有効にする
+topologySpread:
+  enabled: false
+podDisruptionBudgets:
+  # 2台以上あるサービスに、同時に止まるPodを1台までにする設定(PodDisruptionBudget)を作る
+  create: true
 networkPolicies:
   # Specifies if the NetworkPolicies are created or not. If true, one fine granular NetworkPolicy per app is created.
   create: false
@@ -66,37 +72,38 @@ adService:
   name: adservice
   resources:
     requests:
-      cpu: 200m
+      cpu: 50m
       memory: 180Mi
     limits:
-      cpu: 300m
+      cpu: 500m
       memory: 300Mi
 cartService:
   image:
     repository: "cartservice"
-    tag: 7f384c40a548215c0214f02b0b435d73432fb580
+    tag: 258393905b84cc00c8a5649bcd7cc61efa468b03
   create: true
   name: cartservice
   resources:
     requests:
-      cpu: 200m
+      cpu: 50m
       memory: 128Mi
     limits:
-      cpu: 300m
+      # 起動直後は処理が重く、0.3コアだと再起動したばかりのPodが時間切れを起こした
+      cpu: "1"
       memory: 256Mi
   replicas: 2
 checkoutService:
   replicas: 2
   image:
     repository: "checkoutservice"
-    tag: 7f384c40a548215c0214f02b0b435d73432fb580
+    tag: 6b77042474d9a53f0623cc16c904cd793065503a
   create: true
   name: checkoutservice
   # 決済済みの注文を配送できないとき、取り消して返金するまでの時間。空なら1時間
   refundAfter: ""
   resources:
     requests:
-      cpu: 100m
+      cpu: 30m
       memory: 64Mi
     limits:
       cpu: 200m
@@ -116,6 +123,7 @@ checkoutRedis:
       cpu: 200m
       memory: 128Mi
 currencyService:
+  replicas: 2
   image:
     repository: "currencyservice"
     tag: 7f384c40a548215c0214f02b0b435d73432fb580
@@ -123,10 +131,10 @@ currencyService:
   name: currencyservice
   resources:
     requests:
-      cpu: 100m
+      cpu: 30m
       memory: 128Mi
     limits:
-      cpu: 200m
+      cpu: 500m
       memory: 256Mi
 emailService:
   image:
@@ -136,12 +144,13 @@ emailService:
   name: emailservice
   resources:
     requests:
-      cpu: 100m
+      cpu: 30m
       memory: 64Mi
     limits:
-      cpu: 200m
+      cpu: 500m
       memory: 128Mi
 frontend:
+  replicas: 2
   slo:
     enabled: true
     objective: 99.9
@@ -168,10 +177,10 @@ frontend:
       labelValue: ingressgateway
   resources:
     requests:
-      cpu: 100m
+      cpu: 50m
       memory: 64Mi
     limits:
-      cpu: 200m
+      cpu: 500m
       memory: 128Mi
 loadGenerator:
   image:
@@ -182,8 +191,8 @@ loadGenerator:
   checkFrontendInitContainer: true
   resources:
     requests:
-      cpu: 300m
-      memory: 256Mi
+      cpu: 50m
+      memory: 128Mi
     limits:
       cpu: 500m
       memory: 512Mi
@@ -196,10 +205,10 @@ paymentService:
   name: paymentservice
   resources:
     requests:
-      cpu: 100m
+      cpu: 30m
       memory: 128Mi
     limits:
-      cpu: 200m
+      cpu: 500m
       memory: 256Mi
 paymentRedis:
   # 接続先のURL (キーはurl) を持つSecretの名前。指定すると、クラスタ内のRedisを作らずに使う
@@ -226,7 +235,7 @@ productCatalogService:
   extraLatency: ""
   resources:
     requests:
-      cpu: 100m
+      cpu: 30m
       memory: 64Mi
     limits:
       cpu: 200m
@@ -240,12 +249,13 @@ recommendationService:
   name: recommendationservice
   resources:
     requests:
-      cpu: 100m
-      memory: 220Mi
+      cpu: 30m
+      memory: 128Mi
     limits:
-      cpu: 200m
+      cpu: 500m
       memory: 450Mi
 shippingService:
+  replicas: 2
   image:
     repository: "shippingservice"
     tag: 7f384c40a548215c0214f02b0b435d73432fb580
@@ -253,7 +263,7 @@ shippingService:
   name: shippingservice
   resources:
     requests:
-      cpu: 100m
+      cpu: 30m
       memory: 64Mi
     limits:
       cpu: 200m
@@ -262,6 +272,8 @@ cartDatabase:
   # Specifies the type of the cartservice's database, could be either redis or spanner.
   type: redis
   connectionString: "redis-cart:6379"
+  # 接続先のURL (キーはurl) を持つSecretの名前。指定すると、connectionStringの代わりに使う
+  existingSecret: ""
   inClusterRedis:
     create: true
     name: redis-cart
@@ -361,17 +373,23 @@ resilience:
       loadBalancer: LEAST_REQUEST
       outlierDetection:
         splitExternalLocalOriginErrors: true
-        consecutiveLocalOriginFailures: 1
+        # 1回の遅れで外すと、元気なPodが先に外れ、2台のうち1台までしか外せないため、
+        # 本当に止まったPodへ送り続ける。2回なら、1つのリクエストの3回目が別のPodに届く
+        consecutiveLocalOriginFailures: 2
         interval: 100ms
-        baseEjectionTime: 180s
+        baseEjectionTime: 30s
         maxEjectionPercent: 50
+        # すべてのPodが外れたら、外した分も含めて送る。0(既定)だと、戻るまで全部失敗する
+        minHealthPercent: 10
 
     virtualService:
       enabled: true
-      timeout: 500ms
+      # 1回100msでは、ノードが一瞬忙しいだけで3回とも時間切れになり、画面がエラーになった。
+      # 1回500msなら、止まったPodを避けて別のPodに聞き直しても、2秒以内に返せる
+      timeout: 2s
       retries:
         attempts: 2
-        perTryTimeout: 100ms
+        perTryTimeout: 500ms
         retryOn: "5xx,reset,connect-failure,refused-stream,unavailable,cancelled,deadline-exceeded"
         retryIgnorePreviousHosts: true
         backoff: 1ms
@@ -379,28 +397,37 @@ resilience:
   services:
     cartservice:
       enabled: true
-      destinationRule:
-        outlierDetection:
-          baseEjectionTime: 180s
       virtualService:
         routes:
           - name: get-cart
             uri: /hipstershop.CartService/GetCart
-            timeout: 500ms
+            timeout: 2s
             retries:
               attempts: 2
-              perTryTimeout: 100ms
+              perTryTimeout: 500ms
               retryOn: "5xx,reset,connect-failure,refused-stream,unavailable,cancelled,deadline-exceeded"
               retryIgnorePreviousHosts: true
               backoff: 1ms
 
           - name: add-item
             uri: /hipstershop.CartService/AddItem
-            timeout: 500ms
+            timeout: 2s
             retries:
               attempts: 1
-              perTryTimeout: 200ms
+              perTryTimeout: 1s
               retryOn: "connect-failure,refused-stream,unavailable"
+              retryIgnorePreviousHosts: true
+              backoff: 1ms
+
+          # 何度空にしても結果は同じなので、聞き直してよい。
+          # 上限がないと、止まったPodを待って、決済済みの注文の返事が遅れる
+          - name: empty-cart
+            uri: /hipstershop.CartService/EmptyCart
+            timeout: 2s
+            retries:
+              attempts: 2
+              perTryTimeout: 500ms
+              retryOn: "5xx,reset,connect-failure,refused-stream,unavailable,cancelled,deadline-exceeded"
               retryIgnorePreviousHosts: true
               backoff: 1ms
 
@@ -409,6 +436,16 @@ resilience:
 
     recommendationservice:
       enabled: true
+
+    # 読み取りだけなので、応答がなければ別のPodに聞き直してよい。
+    # 上限がないと、止まったPodの返事をfrontendが10秒以上待ち、画面が出なくなる
+    currencyservice:
+      enabled: true
+      virtualService:
+        timeout: 2s
+        retries:
+          attempts: 2
+          perTryTimeout: 500ms
 
     checkoutservice:
       enabled: true

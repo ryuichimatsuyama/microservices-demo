@@ -1,6 +1,12 @@
+# PR環境は費用を抑えるため1台にする。配送の記録もメモリ上にあり、2台では共有できない
 frontend:
+  replicas: 1
   slo:
     enabled: false
+currencyService:
+  replicas: 1
+shippingService:
+  replicas: 1
 
 slos:
   externalServices:

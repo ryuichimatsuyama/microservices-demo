@@ -32,6 +32,8 @@ const (
 
 	// 未完了の注文のキーを、次に自動処理する時刻の順に並べたもの
 	pendingKey = "checkout:pending"
+	// 確認メールをまだ送れていない注文のキーを、次に送る時刻の順に並べたもの
+	mailQueueKey = "checkout:mail:pending"
 )
 
 // 決済済みの注文を配送できないとき、取り消して返金するまでの時間
@@ -43,6 +45,9 @@ const cancelShipmentTimeout = 5 * time.Second
 func resultKeyOf(key string) string { return "checkout:idempotency:" + key }
 func lockKeyOf(key string) string   { return "checkout:idempotency:lock:" + key }
 func draftKeyOf(key string) string  { return "checkout:idempotency:draft:" + key }
+
+// mailKeyOf holds the address until the confirmation is sent.
+func mailKeyOf(key string) string { return "checkout:mail:address:" + key }
 
 // canceledKeyOf marks an order that must never be charged or shipped again.
 func canceledKeyOf(key string) string { return "checkout:idempotency:canceled:" + key }
@@ -186,13 +191,25 @@ func (cs *checkoutService) shipAndSave(ctx context.Context, key string, order *p
 	return cs.saveResult(ctx, key, order)
 }
 
-// saveResult marks a shipped order as completed.
+// saveResult marks a shipped order as completed. The confirmation is queued in the
+// same transaction, so that it is not lost if this process stops before sending it.
 func (cs *checkoutService) saveResult(ctx context.Context, key string, order *pb.OrderResult) (*pb.PlaceOrderResponse, error) {
 	response := &pb.PlaceOrderResponse{Order: order}
 	encoded, err := encodeProto(response)
+	var email string
+	if err == nil {
+		email, err = cs.redisClient.HGet(ctx, pendingInfoKeyOf(key), "email").Result()
+		if err == redis.Nil {
+			err = nil
+		}
+	}
 	if err == nil {
 		_, err = cs.redisClient.TxPipelined(ctx, func(p redis.Pipeliner) error {
 			p.Set(ctx, resultKeyOf(key), encoded, resultTTL)
+			if email != "" {
+				p.Set(ctx, mailKeyOf(key), email, resultTTL)
+				p.ZAdd(ctx, mailQueueKey, redis.Z{Score: float64(time.Now().Add(recoveryDelay).Unix()), Member: key})
+			}
 			removePending(ctx, p, key)
 			return nil
 		})
@@ -214,6 +231,7 @@ func (cs *checkoutService) recoverLoop(ctx context.Context) {
 		case <-ticker.C:
 			// 停止の合図では、処理中の注文を途中で打ち切らない
 			cs.recoverPending(context.WithoutCancel(ctx), time.Now())
+			cs.recoverMails(context.WithoutCancel(ctx), time.Now())
 		}
 	}
 }
@@ -329,7 +347,7 @@ func (cs *checkoutService) recoverOrder(ctx context.Context, key string, now tim
 		}
 	}
 	if email := info["email"]; email != "" {
-		cs.sendConfirmationAsync(ctx, email, order)
+		cs.sendConfirmationAsync(ctx, key, email, order)
 	}
 	return nil
 }
@@ -436,4 +454,82 @@ func sameItems(a, b []*pb.CartItem) bool {
 		}
 	}
 	return true
+}
+
+// sendMail sends the confirmation and takes it off the queue. The customer may get
+// it twice if the reply is lost.
+func (cs *checkoutService) sendMail(ctx context.Context, key, email string, order *pb.OrderResult) error {
+	if err := cs.sendOrderConfirmation(ctx, email, order); err != nil {
+		return err
+	}
+	log.Infof("order confirmation email sent order_id=%q", order.GetOrderId())
+	// メールの返事を待つ間に時間を使い切っていても、もう一度送らないように消す
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	if err := cs.dropMail(ctx, key); err != nil {
+		log.Warnf("failed to record the sent email idempotency_key=%q: %v", key, err)
+	}
+	return nil
+}
+
+func (cs *checkoutService) dropMail(ctx context.Context, key string) error {
+	_, err := cs.redisClient.TxPipelined(ctx, func(p redis.Pipeliner) error {
+		p.Del(ctx, mailKeyOf(key))
+		p.ZRem(ctx, mailQueueKey, key)
+		return nil
+	})
+	return err
+}
+
+// recoverMails sends the confirmations that could not be sent when the order was
+// placed. They are given up when the order result expires.
+func (cs *checkoutService) recoverMails(ctx context.Context, now time.Time) {
+	keys, err := cs.redisClient.ZRangeByScore(ctx, mailQueueKey, &redis.ZRangeBy{
+		Min: "-inf", Max: strconv.FormatInt(now.Unix(), 10), Count: recoveryBatch,
+	}).Result()
+	if err != nil {
+		log.Errorf("[recovery] failed to list unsent emails: %v", err)
+		return
+	}
+	for _, key := range keys {
+		if err := cs.recoverMail(ctx, key, now); err != nil {
+			log.Warnf("[recovery] email idempotency_key=%q: %v", key, err)
+			// メールのサービスが止まっている間は、残りも送れない。注文の復旧を待たせない
+			if prepareErrorCode(err) == codes.Unavailable {
+				return
+			}
+		}
+	}
+}
+
+func (cs *checkoutService) recoverMail(ctx context.Context, key string, now time.Time) error {
+	ctx, cancel := context.WithTimeout(ctx, orderCompletionTimeout)
+	defer cancel()
+
+	// 別のPodと同時に送らない
+	release, acquired, err := cs.lockOrder(ctx, "mail:"+key)
+	if err != nil || !acquired {
+		return err
+	}
+	defer release()
+
+	// 送れない1通が他をふさがないよう、先に次の時刻へ送る
+	if err := cs.redisClient.ZAddXX(ctx, mailQueueKey, redis.Z{Score: float64(now.Add(recoveryDelay).Unix()), Member: key}).Err(); err != nil {
+		return err
+	}
+	email, err := cs.redisClient.Get(ctx, mailKeyOf(key)).Result()
+	if err == redis.Nil {
+		return cs.dropMail(ctx, key)
+	} else if err != nil {
+		return err
+	}
+	done, err := loadProto(ctx, cs.redisClient, resultKeyOf(key), &pb.PlaceOrderResponse{})
+	if err != nil {
+		return err
+	}
+	if done == nil {
+		log.Errorf("[recovery] giving up the confirmation email idempotency_key=%q", key)
+		return cs.dropMail(ctx, key)
+	}
+	return cs.sendMail(ctx, key, email, done.GetOrder())
 }

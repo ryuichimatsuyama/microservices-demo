@@ -466,22 +466,31 @@ func (cs *checkoutService) PlaceOrder(ctx context.Context, req *pb.PlaceOrderReq
 		log.Warnf("[PlaceOrder] order_id=%q: %v", order.GetOrderId(), err)
 	}
 
-	cs.sendConfirmationAsync(ctx, req.Email, order)
+	cs.sendConfirmationAsync(ctx, idempotencyKey, req.Email, order)
 
 	return response, nil
 }
 
 // sendConfirmationAsync does not make the caller wait for a slow email service.
-func (cs *checkoutService) sendConfirmationAsync(ctx context.Context, email string, order *pb.OrderResult) {
+// If it fails, recoverMails sends the email later.
+func (cs *checkoutService) sendConfirmationAsync(ctx context.Context, key, email string, order *pb.OrderResult) {
 	go func() {
 		mailCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), orderCompletionTimeout)
 		defer cancel()
-		if err := cs.sendOrderConfirmation(mailCtx, email, order); err != nil {
-			log.Warnf("failed to send order confirmation order_id=%q: %+v", order.GetOrderId(), err)
-			return
+		if err := cs.sendMail(mailCtx, key, email, order); err != nil {
+			log.Warnf("failed to send order confirmation order_id=%q, will try again: %+v", order.GetOrderId(), err)
 		}
-		log.Infof("order confirmation email sent order_id=%q", order.GetOrderId())
 	}()
+}
+
+// prepareErrorCode tells the caller whether the order may be sent again.
+// 決済の前なので、相手につながらなかっただけなら、同じキーで送り直しても二重決済にならない
+func prepareErrorCode(err error) codes.Code {
+	switch status.Code(err) {
+	case codes.Unavailable, codes.DeadlineExceeded:
+		return codes.Unavailable
+	}
+	return codes.Internal
 }
 
 // newOrder prices the user's cart. Nothing has been charged or shipped yet.
@@ -493,7 +502,7 @@ func (cs *checkoutService) newOrder(ctx context.Context, req *pb.PlaceOrderReque
 
 	prep, err := cs.prepareOrderItemsAndShippingQuoteFromCart(ctx, req.UserId, req.UserCurrency, req.Address)
 	if err != nil {
-		return nil, status.Error(codes.Internal, err.Error())
+		return nil, status.Error(prepareErrorCode(err), err.Error())
 	}
 	// 商品のない注文で送料だけを決済しない
 	if len(prep.orderItems) == 0 {
@@ -555,19 +564,19 @@ func (cs *checkoutService) prepareOrderItemsAndShippingQuoteFromCart(ctx context
 	var out orderPrep
 	cartItems, err := cs.getUserCart(ctx, userID)
 	if err != nil {
-		return out, fmt.Errorf("cart failure: %+v", err)
+		return out, fmt.Errorf("cart failure: %w", err)
 	}
 	orderItems, err := cs.prepOrderItems(ctx, cartItems, userCurrency)
 	if err != nil {
-		return out, fmt.Errorf("failed to prepare order: %+v", err)
+		return out, fmt.Errorf("failed to prepare order: %w", err)
 	}
 	shippingUSD, err := cs.quoteShipping(ctx, address, cartItems)
 	if err != nil {
-		return out, fmt.Errorf("shipping quote failure: %+v", err)
+		return out, fmt.Errorf("shipping quote failure: %w", err)
 	}
 	shippingPrice, err := cs.convertCurrency(ctx, shippingUSD, userCurrency)
 	if err != nil {
-		return out, fmt.Errorf("failed to convert shipping cost to currency: %+v", err)
+		return out, fmt.Errorf("failed to convert shipping cost to currency: %w", err)
 	}
 
 	out.shippingCostLocalized = shippingPrice
@@ -581,7 +590,7 @@ func (cs *checkoutService) quoteShipping(ctx context.Context, address *pb.Addres
 			Address: address,
 			Items:   items})
 	if err != nil {
-		return nil, fmt.Errorf("failed to get shipping quote: %+v", err)
+		return nil, fmt.Errorf("failed to get shipping quote: %w", err)
 	}
 	return shippingQuote.GetCostUsd(), nil
 }
@@ -589,7 +598,7 @@ func (cs *checkoutService) quoteShipping(ctx context.Context, address *pb.Addres
 func (cs *checkoutService) getUserCart(ctx context.Context, userID string) ([]*pb.CartItem, error) {
 	cart, err := pb.NewCartServiceClient(cs.cartSvcConn).GetCart(ctx, &pb.GetCartRequest{UserId: userID})
 	if err != nil {
-		return nil, fmt.Errorf("failed to get user cart during checkout: %+v", err)
+		return nil, fmt.Errorf("failed to get user cart during checkout: %w", err)
 	}
 	return cart.GetItems(), nil
 }
@@ -608,11 +617,11 @@ func (cs *checkoutService) prepOrderItems(ctx context.Context, items []*pb.CartI
 	for i, item := range items {
 		product, err := cl.GetProduct(ctx, &pb.GetProductRequest{Id: item.GetProductId()})
 		if err != nil {
-			return nil, fmt.Errorf("failed to get product #%q", item.GetProductId())
+			return nil, fmt.Errorf("failed to get product #%q: %w", item.GetProductId(), err)
 		}
 		price, err := cs.convertCurrency(ctx, product.GetPriceUsd(), userCurrency)
 		if err != nil {
-			return nil, fmt.Errorf("failed to convert price of %q to %s", item.GetProductId(), userCurrency)
+			return nil, fmt.Errorf("failed to convert price of %q to %s: %w", item.GetProductId(), userCurrency, err)
 		}
 		out[i] = &pb.OrderItem{
 			Item: item,
@@ -622,11 +631,11 @@ func (cs *checkoutService) prepOrderItems(ctx context.Context, items []*pb.CartI
 }
 
 func (cs *checkoutService) convertCurrency(ctx context.Context, from *pb.Money, toCurrency string) (*pb.Money, error) {
-	result, err := pb.NewCurrencyServiceClient(cs.currencySvcConn).Convert(context.TODO(), &pb.CurrencyConversionRequest{
+	result, err := pb.NewCurrencyServiceClient(cs.currencySvcConn).Convert(ctx, &pb.CurrencyConversionRequest{
 		From:   from,
 		ToCode: toCurrency})
 	if err != nil {
-		return nil, fmt.Errorf("failed to convert currency: %+v", err)
+		return nil, fmt.Errorf("failed to convert currency: %w", err)
 	}
 	return result, err
 }

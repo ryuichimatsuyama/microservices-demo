@@ -541,3 +541,73 @@ func TestReopenedCartAfterCancellationIsNewOrder(t *testing.T) {
 		t.Errorf("charges = %v, shipped = %d, want a new order", s.charged, s.shipped)
 	}
 }
+
+func unsentMails(t *testing.T, cs *checkoutService) int64 {
+	t.Helper()
+	n, err := cs.redisClient.ZCard(context.Background(), mailQueueKey).Result()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func TestRecoverSendsMailWhenEmailIsBack(t *testing.T) {
+	cs, s := newShop(t)
+	ctx := context.Background()
+	s.mailDown = true
+	req := placeOrderRequest("k1")
+	req.Email = "a@example.com"
+	resp, err := cs.PlaceOrder(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.check(t, resp)
+	if n := unsentMails(t, cs); n != 1 {
+		t.Fatalf("unsent emails = %d, want 1", n)
+	}
+
+	now := time.Now().Add(2 * recoveryDelay)
+	cs.recoverMails(ctx, now)
+	if n := unsentMails(t, cs); n != 1 {
+		t.Fatalf("unsent emails = %d while the email service is down, want 1", n)
+	}
+
+	s.set(func() { s.mailDown = false })
+	go func() { s.mailGate <- struct{}{} }()
+	cs.recoverMails(ctx, now) // not due yet
+	if len(s.mailed) != 0 {
+		t.Fatal("sent before the next try was due")
+	}
+	cs.recoverMails(ctx, now.Add(2*recoveryDelay))
+	cs.recoverMails(ctx, now.Add(4*recoveryDelay))
+	if len(s.mailed) != 1 || <-s.mailed != "a@example.com" {
+		t.Error("want exactly one email to the customer")
+	}
+	if n := unsentMails(t, cs); n != 0 {
+		t.Errorf("unsent emails = %d, want 0", n)
+	}
+	if s.redis.Exists(mailKeyOf("k1")) {
+		t.Error("the address is kept after sending")
+	}
+}
+
+func TestSentMailIsNotSentAgain(t *testing.T) {
+	cs, s := newShop(t)
+	ctx := context.Background()
+	req := placeOrderRequest("k1")
+	req.Email = "a@example.com"
+	if _, err := cs.PlaceOrder(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	s.mailGate <- struct{}{}
+	for i := 0; unsentMails(t, cs) != 0; i++ {
+		if i == 100 {
+			t.Fatal("a sent email stays in the queue")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cs.recoverMails(ctx, time.Now().Add(2*recoveryDelay))
+	if n := len(s.mailed); n != 1 {
+		t.Errorf("sent %d emails, want 1", n)
+	}
+}

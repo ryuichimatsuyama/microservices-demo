@@ -48,12 +48,15 @@ spec:
       labels:
         app: {{ .Values.cartService.name }}
     spec:
+      {{- with include "topologySpread" (dict "root" $ "service" .Values.cartService) }}
+      {{- . | trim | nindent 6 }}
+      {{- end }}
       {{- if .Values.serviceAccounts.create }}
       serviceAccountName: {{ .Values.cartService.name }}
       {{- else }}
       serviceAccountName: default
       {{- end }}
-      terminationGracePeriodSeconds: 5
+      terminationGracePeriodSeconds: 30
       {{- if .Values.securityContext.enable }}
       securityContext:
         fsGroup: 1000
@@ -83,9 +86,21 @@ spec:
         {{- else }}
         - name: REDIS_ADDR
         {{- end }}
+          {{- if and (eq .Values.cartDatabase.type "redis") .Values.cartDatabase.existingSecret }}
+          valueFrom:
+            secretKeyRef:
+              name: {{ .Values.cartDatabase.existingSecret }}
+              key: url
+          {{- else }}
           value: {{ .Values.cartDatabase.connectionString | quote }}
+          {{- end }}
         resources:
           {{- toYaml .Values.cartService.resources | nindent 10 }}
+        # 行き先の一覧から外れるまで待ち、処理中のリクエストも返し終えてから止まる
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 15
         readinessProbe:
           initialDelaySeconds: 15
           grpc:
