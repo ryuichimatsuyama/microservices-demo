@@ -98,7 +98,7 @@ checkoutService:
   replicas: 2
   image:
     repository: "checkoutservice"
-    tag: 7f01110f4f882e76b3dbb50038667e42a2c380c0
+    tag: 54dbdfec4819a14ca56374f22bb223bd99e625da
   create: true
   name: checkoutservice
   # 決済済みの注文を配送できないとき、取り消して返金するまでの時間。空なら1時間
@@ -461,9 +461,13 @@ resilience:
         # 続ける上限 (10s、orderCompletionTimeout) よりは短くする
         timeout: 8s
         retries:
-          attempts: 1
-          perTryTimeout: 5s
-          retryOn: "connect-failure,refused-stream,unavailable,reset"
+          # 止まったPodを早くあきらめる。決済などで遅いだけのときは、送り直した先が同じ注文の
+          # 結果を待つ (または引き継ぐ) ので、二重には決済されない
+          attempts: 3
+          perTryTimeout: 1500ms
+          # perTryTimeoutの時間は相手にも伝わり、相手側が先にdeadline-exceededやunavailableを返すことがある。
+          # どちらかが欠けると、そこで送り直しが終わり、注文が失敗する
+          retryOn: "connect-failure,refused-stream,reset,deadline-exceeded,unavailable"
 
     # 同じ注文の番号では1回しか配送も取消も決まらないので、聞き直してよい。
     # 上限がないと、止まったPodの返事を待ち続け、注文の画面が出なくなる
@@ -479,7 +483,7 @@ resilience:
           # 同じ注文の番号なら前回の結果が返り、二重には決済されない
           attempts: 2
           perTryTimeout: 1s
-          retryOn: "connect-failure,refused-stream,unavailable,reset"
+          retryOn: "connect-failure,refused-stream,unavailable,reset,deadline-exceeded"
 
 prEnvironment:
   enabled: false

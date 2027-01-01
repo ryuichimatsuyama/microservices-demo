@@ -529,3 +529,55 @@ func TestPlaceOrderCanBeRetriedWhenCartIsUnreachable(t *testing.T) {
 		})
 	}
 }
+
+func TestPlaceOrderTakesOverAbandonedAttempt(t *testing.T) {
+	cs, s := newShop(t)
+	lock, err := cs.lockOrder(context.Background(), "k1")
+	if err != nil || lock == nil {
+		t.Fatalf("lock: %v %v", lock, err)
+	}
+	time.AfterFunc(150*time.Millisecond, lock.release) // it ends without a result
+
+	start := time.Now()
+	resp, err := cs.PlaceOrder(context.Background(), placeOrderRequest("k1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("took %v, want it to continue as soon as the lock is free", d)
+	}
+	s.check(t, resp)
+}
+
+func TestPlaceOrderSimultaneousAttemptsChargeOnce(t *testing.T) {
+	cs, s := newShop(t)
+	const n = 5
+	type result struct {
+		resp *pb.PlaceOrderResponse
+		err  error
+	}
+	results := make(chan result, n)
+	for i := 0; i < n; i++ {
+		go func() {
+			resp, err := cs.PlaceOrder(context.Background(), placeOrderRequest("k1"))
+			results <- result{resp, err}
+		}()
+	}
+	var orderID string
+	for i := 0; i < n; i++ {
+		r := <-results
+		if r.err != nil {
+			t.Fatal(r.err)
+		}
+		id := r.resp.GetOrder().GetOrderId()
+		if orderID != "" && id != orderID {
+			t.Errorf("order_id = %q, want %q", id, orderID)
+		}
+		orderID = id
+	}
+	resp, err := cs.PlaceOrder(context.Background(), placeOrderRequest("k1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.check(t, resp)
+}
