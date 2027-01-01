@@ -348,7 +348,7 @@ func (cs *checkoutService) PlaceOrder(ctx context.Context, req *pb.PlaceOrderReq
 			waitInterval = 100 * time.Millisecond
 		)
 
-		for i := 0; i < maxAttempts; i++ {
+		for i := 0; i < maxAttempts && !acquired; i++ {
 			select {
 			case <-ctx.Done():
 				return nil, status.Error(
@@ -389,12 +389,25 @@ func (cs *checkoutService) PlaceOrder(ctx context.Context, req *pb.PlaceOrderReq
 					err,
 				)
 			}
+
+			// 先の試行が結果を残さずに終わっていれば (決済前に呼び出し元が打ち切ったときなど)、
+			// 来ない結果を待ち続けず、この試行が引き継ぐ
+			release, acquired, err = cs.lockOrder(ctx, idempotencyKey)
+			if err != nil {
+				return nil, status.Errorf(
+					codes.Internal,
+					"failed to acquire idempotency lock: %v",
+					err,
+				)
+			}
 		}
 
-		return nil, status.Error(
-			codes.Unavailable,
-			"order is still being processed",
-		)
+		if !acquired {
+			return nil, status.Error(
+				codes.Unavailable,
+				"order is still being processed",
+			)
+		}
 	}
 
 	defer release()
