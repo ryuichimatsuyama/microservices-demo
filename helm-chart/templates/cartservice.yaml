@@ -39,8 +39,14 @@ spec:
       app: {{ .Values.cartService.name }}
   template:
     metadata:
-      {{- if .Values.cartDatabase.externalRedisTlsOrigination.enable }}
+      {{- $proxy := include "istioProxyResources" .Values.cartService }}
+      {{- if or $proxy .Values.cartDatabase.externalRedisTlsOrigination.enable }}
       annotations:
+      {{- with $proxy }}
+        {{- . | trim | nindent 8 }}
+      {{- end }}
+      {{- end }}
+      {{- if .Values.cartDatabase.externalRedisTlsOrigination.enable }}
         sidecar.istio.io/userVolumeMount: '[{"name": "{{ .Values.cartDatabase.externalRedisTlsOrigination.name }}", "mountPath": "/etc/certs", "readonly": true}]'
         sidecar.istio.io/userVolume: '[{"name": "{{ .Values.cartDatabase.externalRedisTlsOrigination.name }}", "secret": {"secretName": "{{ .Values.cartDatabase.externalRedisTlsOrigination.name }}"}}]'
         proxy.istio.io/config: '{"holdApplicationUntilProxyStarts": true}'
@@ -111,6 +117,8 @@ spec:
             port: 7070
             service: readiness
         livenessProbe:
+          # 混雑で返事が遅いだけのPodを再起動すると、台数が減ってさらに混む
+          timeoutSeconds: 5
           initialDelaySeconds: 15
           periodSeconds: 10
           grpc:

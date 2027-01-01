@@ -103,6 +103,8 @@ spec:
           grpc:
             port: 3550
         livenessProbe:
+          # 混雑で返事が遅いだけのPodを再起動すると、台数が減ってさらに混む
+          timeoutSeconds: 5
           grpc:
             port: 3550
         resources:

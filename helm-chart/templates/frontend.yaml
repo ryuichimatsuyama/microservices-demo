@@ -94,6 +94,8 @@ spec:
               - name: "Cookie"
                 value: "shop_session-id=x-readiness-probe"
           livenessProbe:
+            # 混雑で返事が遅いだけのPodを再起動すると、台数が減ってさらに混む
+            timeoutSeconds: 5
             initialDelaySeconds: 10
             httpGet:
               path: "/_healthz"
