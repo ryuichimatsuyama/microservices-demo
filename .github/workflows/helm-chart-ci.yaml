@@ -20,10 +20,8 @@ on:
     paths:
       - 'helm-chart/**'
       - '.github/workflows/helm-chart-ci.yaml'
+  # mainへのPRの必須の検査なので、変更の内容にかかわらず始める (始めないとマージできない)
   pull_request:
-    paths:
-      - 'helm-chart/**'
-      - '.github/workflows/helm-chart-ci.yaml'
 jobs:
   helm-chart-ci:
     runs-on: ubuntu-24.04
