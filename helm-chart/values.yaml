@@ -42,6 +42,8 @@ sidecars:
 authorizationPolicies:
   # Specifies if the AuthorizationPolicies are created or not. If true, one fine granular AuthorizationPolicy per app is created.
   create: false
+  # If true, the frontend accepts requests from any source. Needed when traffic arrives from outside the mesh (e.g. cloudflared).
+  publicFrontend: false
 opentelemetryCollector:
   create: true
   name: opentelemetrycollector
