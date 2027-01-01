@@ -82,7 +82,7 @@ adService:
 cartService:
   image:
     repository: "cartservice"
-    tag: 4e6a8d07ad84652ab638f661337f699dd970f230
+    tag: fab2b9d3aab282c4e8f130e5c3c5760b7e9fc707
   create: true
   name: cartservice
   resources:
@@ -160,7 +160,7 @@ frontend:
     latencyThresholdMs: "500.0"
   image:
     repository: "frontend"
-    tag: c1a63d40a1a2ac4af39150d3e5be57cb5d108746
+    tag: fab2b9d3aab282c4e8f130e5c3c5760b7e9fc707
   create: true
   name: frontend
   externalService: true
