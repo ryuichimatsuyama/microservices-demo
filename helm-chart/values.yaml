@@ -82,7 +82,7 @@ adService:
 cartService:
   image:
     repository: "cartservice"
-    tag: 258393905b84cc00c8a5649bcd7cc61efa468b03
+    tag: 4e6a8d07ad84652ab638f661337f699dd970f230
   create: true
   name: cartservice
   resources:
@@ -160,7 +160,7 @@ frontend:
     latencyThresholdMs: "500.0"
   image:
     repository: "frontend"
-    tag: 48013f69dcb9666a412bf533b2ff0b111c4e0bce
+    tag: 4e6a8d07ad84652ab638f661337f699dd970f230
   create: true
   name: frontend
   externalService: true
@@ -375,12 +375,13 @@ resilience:
       loadBalancer: LEAST_REQUEST
       outlierDetection:
         splitExternalLocalOriginErrors: true
-        # 1回の遅れで外すと、元気なPodが先に外れ、2台のうち1台までしか外せないため、
-        # 本当に止まったPodへ送り続ける。2回なら、1つのリクエストの3回目が別のPodに届く
+        # 1回の遅れで外すと、元気なPodまで外れやすい。2回なら、1つのリクエストの3回目が別のPodに届く
         consecutiveLocalOriginFailures: 2
         interval: 100ms
         baseEjectionTime: 30s
-        maxEjectionPercent: 50
+        # 50だと2台のうち1台しか外せない。起動直後などで遅い元気なPodが先に外れると、
+        # 本当に止まったPodを外せず、送り直しも同じPodに届いて失敗し続ける
+        maxEjectionPercent: 100
         # すべてのPodが外れたら、外した分も含めて送る。0(既定)だと、戻るまで全部失敗する
         minHealthPercent: 10
 
@@ -411,13 +412,15 @@ resilience:
               retryIgnorePreviousHosts: true
               backoff: 1ms
 
+          # frontendが追加ごとに番号を付け、cartserviceが同じ番号を2回数えないので、聞き直してよい。
+          # 番号に対応していない版 (07f344e4より前) では、二重に追加される
           - name: add-item
             uri: /hipstershop.CartService/AddItem
             timeout: 2s
             retries:
-              attempts: 1
-              perTryTimeout: 1s
-              retryOn: "connect-failure,refused-stream,unavailable"
+              attempts: 2
+              perTryTimeout: 500ms
+              retryOn: "5xx,reset,connect-failure,refused-stream,unavailable,cancelled,deadline-exceeded"
               retryIgnorePreviousHosts: true
               backoff: 1ms
 

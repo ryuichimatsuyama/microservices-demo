@@ -59,7 +59,7 @@ namespace cartservice.cartstore
         }
 
 
-    public async Task AddItemAsync(string userId, string productId, int quantity)
+    public async Task AddItemAsync(string userId, string productId, int quantity, string idempotencyKey = "")
     {
         Console.WriteLine($"AddItemAsync for {userId} called");
         try

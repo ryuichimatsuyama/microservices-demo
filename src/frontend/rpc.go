@@ -20,6 +20,7 @@ import (
 
 	pb "github.com/GoogleCloudPlatform/microservices-demo/src/frontend/genproto"
 
+	"github.com/google/uuid"
 	"github.com/pkg/errors"
 )
 
@@ -138,6 +139,8 @@ func (fe *frontendServer) insertCart(ctx context.Context, userID, productID stri
 		Item: &pb.CartItem{
 			ProductId: productID,
 			Quantity:  quantity},
+		// Istioが送り直しても、二重に追加されないようにする
+		IdempotencyKey: uuid.NewString(),
 	})
 	return err
 }

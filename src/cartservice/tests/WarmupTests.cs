@@ -43,7 +43,7 @@ namespace cartservice.tests
                 return new Cart();
             }
 
-            public Task AddItemAsync(string userId, string productId, int quantity) => throw new InvalidOperationException("warmup must not write");
+            public Task AddItemAsync(string userId, string productId, int quantity, string idempotencyKey = "") => throw new InvalidOperationException("warmup must not write");
             public Task EmptyCartAsync(string userId) => throw new InvalidOperationException("warmup must not write");
             public bool Ping() => true;
         }

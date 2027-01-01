@@ -18,7 +18,8 @@ namespace cartservice.cartstore
 {
     public interface ICartStore
     {
-        Task AddItemAsync(string userId, string productId, int quantity);
+        // 同じidempotencyKeyで2回呼ばれても、1回だけ追加する (Redisのみ対応)
+        Task AddItemAsync(string userId, string productId, int quantity, string idempotencyKey = "");
         Task EmptyCartAsync(string userId);
         Task<Hipstershop.Cart> GetCartAsync(string userId);
         bool Ping();

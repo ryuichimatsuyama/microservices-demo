@@ -32,10 +32,22 @@ message CartItem {
 message AddItemRequest {
     string user_id = 1;
     CartItem item = 2;
+    // Identifies this addition. Sending the request again with the same key does
+    // not add the item twice.
+    string idempotency_key = 3;
 }
 
 message EmptyCartRequest {
     string user_id = 1;
+}
+
+// What cartservice stores. Fields 1 and 2 are the same as in Cart, so that carts
+// written by other versions can be read.
+message StoredCart {
+    string user_id = 1;
+    repeated CartItem items = 2;
+    // The idempotency keys of the latest additions, oldest first.
+    repeated string recent_keys = 15;
 }
 
 message GetCartRequest {

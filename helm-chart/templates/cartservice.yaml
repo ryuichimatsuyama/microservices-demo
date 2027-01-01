@@ -81,6 +81,10 @@ spec:
         ports:
         - containerPort: 7070
         env:
+        # 処理用スレッドの最低数 (16進数なので、16)。CPU上限が1コアだと既定は1で、足りない分は
+        # 約0.5秒ごとにしか増えない。処理が重なるとその間止まり、元気なPodが送り先から外される
+        - name: DOTNET_ThreadPool_ForceMinWorkerThreads
+          value: "10"
         {{- if eq .Values.cartDatabase.type "spanner" }}
         - name: SPANNER_CONNECTION_STRING
         {{- else }}

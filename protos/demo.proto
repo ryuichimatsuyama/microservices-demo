@@ -34,6 +34,9 @@ message CartItem {
 message AddItemRequest {
     string user_id = 1;
     CartItem item = 2;
+    // Identifies this addition. Sending the request again with the same key does
+    // not add the item twice.
+    string idempotency_key = 3;
 }
 
 message EmptyCartRequest {
