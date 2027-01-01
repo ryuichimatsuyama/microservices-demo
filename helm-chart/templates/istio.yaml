@@ -13,6 +13,8 @@ spec:
   trafficPolicy:
     loadBalancer:
       simple: {{ $.Values.resilience.defaults.destinationRule.loadBalancer }}
+      localityLbSetting:
+        enabled: {{ $.Values.resilience.defaults.destinationRule.preferSameZone }}
 
     outlierDetection:
       splitExternalLocalOriginErrors: {{ $.Values.resilience.defaults.destinationRule.outlierDetection.splitExternalLocalOriginErrors }}
