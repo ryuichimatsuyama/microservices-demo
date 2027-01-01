@@ -463,14 +463,21 @@ resilience:
           perTryTimeout: 5s
           retryOn: "connect-failure,refused-stream,unavailable,reset"
 
+    # 同じ注文の番号では1回しか配送も取消も決まらないので、聞き直してよい。
+    # 上限がないと、止まったPodの返事を待ち続け、注文の画面が出なくなる
+    shippingservice:
+      enabled: true
+
     paymentservice:
       enabled: true
       virtualService:
-        # 短く打ち切ると、決済は成功したのに結果を受け取れなくなる
+        # 全体を短く打ち切ると、決済は成功したのに結果を受け取れなくなる
         timeout: 4s
         retries:
-          attempts: 1
-          perTryTimeout: 2s
+          # 送り先から外れるのは2回続けて失敗した後なので、3回目で別のPodに届く。
+          # 同じ注文の番号なら前回の結果が返り、二重には決済されない
+          attempts: 2
+          perTryTimeout: 1s
           retryOn: "connect-failure,refused-stream,unavailable,reset"
 
 prEnvironment:
