@@ -37,12 +37,14 @@ namespace cartservice
             {
                 var redis = new Lazy<Task<IConnectionMultiplexer>>(async () =>
                     await ConnectionMultiplexer.ConnectAsync(RedisConnection.Parse(redisAddress)));
+                // 注文と決済の記録と同じRedisでも、キーが重ならないようにする
+                const string prefix = "cart:";
                 services.AddStackExchangeRedisCache(options =>
                 {
                     options.ConnectionMultiplexerFactory = () => redis.Value;
-                    // 注文と決済の記録と同じRedisでも、キーが重ならないようにする
-                    options.InstanceName = "cart:";
+                    options.InstanceName = prefix;
                 });
+                services.AddSingleton<ICartWriter>(_ => new RedisCartWriter(() => redis.Value, prefix));
                 services.AddSingleton<IMemoryGuard>(_ => new RedisMemoryGuard(
                     async () => (string)await (await redis.Value).GetDatabase().ExecuteAsync("INFO", "memory"), TimeProvider.System));
                 services.AddSingleton<ICartStore, RedisCartStore>();

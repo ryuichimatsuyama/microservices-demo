@@ -13,6 +13,7 @@
 // limitations under the License.
 
 using System;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading.Tasks;
 using Grpc.Core;
@@ -24,27 +25,33 @@ namespace cartservice.cartstore
     public class RedisCartStore : ICartStore
     {
         // この期間使われなかったカートは消える
-        private static readonly DistributedCacheEntryOptions Expiration = new() { SlidingExpiration = TimeSpan.FromDays(7) };
+        private static readonly TimeSpan Expiration = TimeSpan.FromDays(7);
         // IDはブラウザから届くため、長さを制限する。通常はUUIDの36文字
         private const int MaxUserIdLength = 128;
         private const int MaxKeyLength = 64;
         // 送り直しは数秒以内に届くので、直近の分だけ覚えればよい
         private const int RecentKeys = 10;
+        // 呼び出し元はこの時間で諦める (helm-chartのresilience)。その後に追加すると、失敗と伝えた商品が入る
+        private static readonly TimeSpan GiveUpAfter = TimeSpan.FromSeconds(2);
+        private const int MaxConflicts = 10;
         // 覚えた番号は内部用なので、読み出した側には渡さない
         private static readonly Google.Protobuf.MessageParser<Hipstershop.Cart> CartParser =
             Hipstershop.Cart.Parser.WithDiscardUnknownFields(true);
 
         private readonly IDistributedCache _cache;
         private readonly IMemoryGuard _guard;
+        private readonly ICartWriter _writer;
 
-        public RedisCartStore(IDistributedCache cache, IMemoryGuard guard = null)
+        public RedisCartStore(IDistributedCache cache, IMemoryGuard guard = null, ICartWriter writer = null)
         {
             _cache = cache;
             _guard = guard;
+            _writer = writer ?? new CacheCartWriter(cache);
         }
 
         public async Task AddItemAsync(string userId, string productId, int quantity, string idempotencyKey = "")
         {
+            var elapsed = Stopwatch.StartNew();
             Console.WriteLine($"AddItemAsync called with userId={userId}, productId={productId}, quantity={quantity}");
 
             if (userId.Length > MaxUserIdLength)
@@ -62,23 +69,20 @@ namespace cartservice.cartstore
 
             try
             {
-                Hipstershop.StoredCart cart;
-                var value = await _cache.GetAsync(userId);
-                if (value == null)
+                // 同じカートへの別の追加と重なったら、新しい内容を読み直して足す
+                for (var i = 0; i < MaxConflicts && elapsed.Elapsed < GiveUpAfter; i++)
                 {
-                    cart = new Hipstershop.StoredCart();
-                    cart.UserId = userId;
-                    cart.Items.Add(new Hipstershop.CartItem { ProductId = productId, Quantity = quantity });
-                }
-                else
-                {
-                    cart = Hipstershop.StoredCart.Parser.ParseFrom(value);
+                    var value = await _cache.GetAsync(userId);
+                    var cart = value == null
+                        ? new Hipstershop.StoredCart { UserId = userId }
+                        : Hipstershop.StoredCart.Parser.ParseFrom(value);
                     if (idempotencyKey != "" && cart.RecentKeys.Contains(idempotencyKey))
                     {
                         Console.WriteLine($"AddItemAsync already applied for userId={userId}, productId={productId}");
                         return;
                     }
-                    var existingItem = cart.Items.SingleOrDefault(i => i.ProductId == productId);
+
+                    var existingItem = cart.Items.SingleOrDefault(item => item.ProductId == productId);
                     if (existingItem == null)
                     {
                         cart.Items.Add(new Hipstershop.CartItem { ProductId = productId, Quantity = quantity });
@@ -87,22 +91,27 @@ namespace cartservice.cartstore
                     {
                         existingItem.Quantity += quantity;
                     }
-                }
-                // 商品と同じ値に入れて一度に書く。別々に書くと、間で止まったときに食い違う
-                if (idempotencyKey != "")
-                {
-                    cart.RecentKeys.Add(idempotencyKey);
-                    while (cart.RecentKeys.Count > RecentKeys)
+                    // 商品と同じ値に入れて一度に書く。別々に書くと、間で止まったときに食い違う
+                    if (idempotencyKey != "")
                     {
-                        cart.RecentKeys.RemoveAt(0);
+                        cart.RecentKeys.Add(idempotencyKey);
+                        while (cart.RecentKeys.Count > RecentKeys)
+                        {
+                            cart.RecentKeys.RemoveAt(0);
+                        }
+                    }
+
+                    if (elapsed.Elapsed < GiveUpAfter && await _writer.TryReplaceAsync(userId, value, cart.ToByteArray(), Expiration))
+                    {
+                        return;
                     }
                 }
-                await _cache.SetAsync(userId, cart.ToByteArray(), Expiration);
             }
             catch (Exception ex)
             {
                 throw new RpcException(new Status(StatusCode.FailedPrecondition, $"Can't access cart storage. {ex}"));
             }
+            throw new RpcException(new Status(StatusCode.Unavailable, "could not update the cart in time"));
         }
 
         public async Task EmptyCartAsync(string userId)
