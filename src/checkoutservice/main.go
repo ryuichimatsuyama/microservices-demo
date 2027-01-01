@@ -20,14 +20,12 @@ import (
 	"net"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
 	"cloud.google.com/go/profiler"
 	"github.com/google/uuid"
 	"github.com/pkg/errors"
-	"github.com/redis/go-redis/v9"
 	"github.com/sirupsen/logrus"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
@@ -35,8 +33,6 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/health"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/encoding/protojson"
-	"google.golang.org/protobuf/proto"
 
 	pb "github.com/GoogleCloudPlatform/microservices-demo/src/checkoutservice/genproto"
 	money "github.com/GoogleCloudPlatform/microservices-demo/src/checkoutservice/money"
@@ -94,7 +90,7 @@ type checkoutService struct {
 	paymentSvcAddr string
 	paymentSvcConn *grpc.ClientConn
 
-	redisClient *redis.Client
+	orders orderStore
 }
 
 func main() {
@@ -121,22 +117,17 @@ func main() {
 	}
 
 	svc := new(checkoutService)
-	redisAddr := os.Getenv("CHECKOUT_REDIS_ADDR")
-	if redisAddr == "" {
-		log.Fatal("CHECKOUT_REDIS_ADDR is required")
+	var err error
+	if table := os.Getenv("ORDERS_TABLE"); table != "" {
+		svc.orders, err = newDynamoStore(ctx, table)
+	} else if addr := os.Getenv("CHECKOUT_REDIS_ADDR"); addr != "" {
+		svc.orders, err = newRedisStore(ctx, addr)
+	} else {
+		log.Fatal("ORDERS_TABLE or CHECKOUT_REDIS_ADDR is required")
 	}
-
-	redisOptions, err := parseRedisAddr(redisAddr)
 	if err != nil {
-		log.Fatal(err)
+		log.Fatalf("failed to connect to the order store: %v", err)
 	}
-	svc.redisClient = redis.NewClient(redisOptions)
-
-	if err := svc.redisClient.Ping(ctx).Err(); err != nil {
-		log.Fatalf("failed to connect to checkout redis: %v", err)
-	}
-
-	log.Infof("connected to checkout redis: %s", redisOptions.Addr)
 	if v := os.Getenv("ORDER_REFUND_AFTER"); v != "" {
 		refundAfter, err = time.ParseDuration(v)
 		if err != nil || refundAfter <= 0 {
@@ -183,20 +174,6 @@ func main() {
 		log.Fatal(err)
 	}
 	log.Info("stopped")
-}
-
-// parseRedisAddr accepts "host:port", or a URL such as "rediss://:password@host:port"
-// for TLS and authentication.
-func parseRedisAddr(addr string) (*redis.Options, error) {
-	if !strings.Contains(addr, "://") {
-		return &redis.Options{Addr: addr}, nil
-	}
-	opts, err := redis.ParseURL(addr)
-	if err != nil {
-		// 元のエラーは、パスワードを含むURLを表示することがある
-		return nil, errors.New("CHECKOUT_REDIS_ADDR is not a valid Redis URL")
-	}
-	return opts, nil
 }
 
 func initStats() {
@@ -296,38 +273,21 @@ func (cs *checkoutService) PlaceOrder(ctx context.Context, req *pb.PlaceOrderReq
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "failed to look up unfinished order: %v", err)
 	}
-	resultKey := resultKeyOf(idempotencyKey)
 
 	// ① すでに処理済みなら保存済みresponseを返す
-	cached, err := cs.redisClient.Get(ctx, resultKey).Result()
-	if err == nil {
-		var response pb.PlaceOrderResponse
-
-		if err := protojson.Unmarshal([]byte(cached), &response); err != nil {
-			return nil, status.Errorf(
-				codes.Internal,
-				"failed to decode cached order response: %v",
-				err,
-			)
-		}
-
+	known, err := cs.orders.get(ctx, idempotencyKey)
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "failed to read idempotency state: %v", err)
+	}
+	if known.result != nil {
 		log.Infof(
 			"[PlaceOrder] duplicate request, returning cached response idempotency_key=%q",
 			idempotencyKey,
 		)
-
-		return &response, nil
+		return known.result, nil
 	}
 
-	if err != redis.Nil {
-		return nil, status.Errorf(
-			codes.Internal,
-			"failed to read idempotency state: %v",
-			err,
-		)
-	}
-
-	// ② このリクエストの処理権をSET NXで取得
+	// ② このリクエストの処理権を取得
 	lock, err := cs.lockOrder(ctx, idempotencyKey)
 	if err != nil {
 		return nil, status.Errorf(
@@ -358,36 +318,16 @@ func (cs *checkoutService) PlaceOrder(ctx context.Context, req *pb.PlaceOrderReq
 			case <-time.After(waitInterval):
 			}
 
-			cached, err := cs.redisClient.Get(ctx, resultKey).Result()
-
-			if err == nil {
-				var response pb.PlaceOrderResponse
-
-				if err := protojson.Unmarshal(
-					[]byte(cached),
-					&response,
-				); err != nil {
-					return nil, status.Errorf(
-						codes.Internal,
-						"failed to decode cached order response: %v",
-						err,
-					)
-				}
-
+			known, err := cs.orders.get(ctx, idempotencyKey)
+			if err != nil {
+				return nil, status.Errorf(codes.Internal, "failed waiting for existing order result: %v", err)
+			}
+			if known.result != nil {
 				log.Infof(
 					"[PlaceOrder] existing result became available idempotency_key=%q",
 					idempotencyKey,
 				)
-
-				return &response, nil
-			}
-
-			if err != redis.Nil {
-				return nil, status.Errorf(
-					codes.Internal,
-					"failed waiting for existing order result: %v",
-					err,
-				)
+				return known.result, nil
 			}
 
 			// 先の試行が結果を残さずに終わるか、そのPodが止まっていれば、
@@ -423,25 +363,22 @@ func (cs *checkoutService) PlaceOrder(ctx context.Context, req *pb.PlaceOrderReq
 	)
 
 	// ロックを取るまでの間に、別の試行が完了していることがある
-	if done, err := loadProto(ctx, cs.redisClient, resultKey, &pb.PlaceOrderResponse{}); err != nil {
+	known, err = cs.orders.get(ctx, idempotencyKey)
+	if err != nil {
 		return nil, status.Errorf(codes.Internal, "failed to read idempotency state: %v", err)
-	} else if done != nil {
-		return done, nil
+	}
+	if known.result != nil {
+		return known.result, nil
 	}
 
 	// 取り消した注文は、同じキーでは再開しない。カート画面を開き直せば新しい注文になる
-	if canceled, err := cs.isCanceled(ctx, idempotencyKey); err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to read idempotency state: %v", err)
-	} else if canceled {
+	if known.canceled {
 		return nil, orderCanceledError()
 	}
 
 	// 前回の試行が決済以降で止まっていれば、同じ内容で続きから処理する。
 	// カートは空になっている可能性があるため、読み直さない
-	order, err := loadProto(ctx, cs.redisClient, draftKeyOf(idempotencyKey), &pb.OrderResult{})
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to read order draft: %v", err)
-	}
+	order := known.draft
 	if order == nil {
 		order, err = cs.newOrder(ctx, req)
 		if err != nil {
@@ -460,7 +397,7 @@ func (cs *checkoutService) PlaceOrder(ctx context.Context, req *pb.PlaceOrderReq
 	workCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), orderCompletionTimeout)
 	defer cancel()
 
-	if _, err := cs.chargeOnce(workCtx, idempotencyKey, order, req.CreditCard); err != nil {
+	if _, err := cs.chargeOnce(workCtx, lock, idempotencyKey, known.transactionID, order, req.CreditCard); err != nil {
 		// カードの拒否は入力の誤りなので、サービスの障害(Internal)と区別して返す
 		if status.Code(err) == codes.InvalidArgument {
 			// 決済されていないので、入力を直した次の試行では注文を作り直す
@@ -472,7 +409,7 @@ func (cs *checkoutService) PlaceOrder(ctx context.Context, req *pb.PlaceOrderReq
 		return nil, status.Errorf(codes.Internal, "failed to charge card: %+v", err)
 	}
 	// 注文は成立したので、カートやメールの処理より先に結果を保存する
-	response, err := cs.shipAndSave(workCtx, idempotencyKey, order)
+	response, err := cs.shipAndSave(workCtx, idempotencyKey, order, req.Email)
 	if err != nil {
 		return nil, err
 	}
@@ -547,27 +484,6 @@ func cartItemsOf(order *pb.OrderResult) []*pb.CartItem {
 		items[i] = it.GetItem()
 	}
 	return items
-}
-
-// loadProto decodes the value at key into msg. It returns nil if there is none.
-func loadProto[T proto.Message](ctx context.Context, rdb *redis.Client, key string, msg T) (T, error) {
-	var none T
-	encoded, err := rdb.Get(ctx, key).Bytes()
-	if err == redis.Nil {
-		return none, nil
-	}
-	if err != nil {
-		return none, err
-	}
-	if err := protojson.Unmarshal(encoded, msg); err != nil {
-		return none, err
-	}
-	return msg, nil
-}
-
-func encodeProto(msg proto.Message) (string, error) {
-	encoded, err := protojson.Marshal(msg)
-	return string(encoded), err
 }
 
 type orderPrep struct {

@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/redis/go-redis/v9"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -25,13 +24,18 @@ func stopAtShipping(t *testing.T, cs *checkoutService, s *shop) {
 	s.set(func() { s.failShip = false })
 }
 
-func pendingCount(t *testing.T, cs *checkoutService) int64 {
+func queued(t *testing.T, cs *checkoutService, q queue) int {
 	t.Helper()
-	n, err := cs.redisClient.ZCard(context.Background(), pendingKey).Result()
+	keys, err := cs.orders.due(context.Background(), q, time.Now().AddDate(1, 0, 0), 100)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return n
+	return len(keys)
+}
+
+func pendingCount(t *testing.T, cs *checkoutService) int {
+	t.Helper()
+	return queued(t, cs, pendingQueue)
 }
 
 func checkNothingPending(t *testing.T, cs *checkoutService) {
@@ -39,11 +43,11 @@ func checkNothingPending(t *testing.T, cs *checkoutService) {
 	if n := pendingCount(t, cs); n != 0 {
 		t.Errorf("%d orders are pending, want none", n)
 	}
-	n, err := cs.redisClient.Exists(context.Background(), draftKeyOf("k1"), pendingInfoKeyOf("k1")).Result()
+	rec, err := cs.orders.get(context.Background(), "k1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n != 0 {
+	if rec.draft != nil || rec.userID != "" || !rec.created.IsZero() {
 		t.Error("customer data of the pending order was not deleted")
 	}
 }
@@ -81,7 +85,7 @@ func TestRecoverFindsUnrecordedPayment(t *testing.T) {
 	cs, s := newShop(t)
 	ctx := context.Background()
 	stopAtShipping(t, cs, s)
-	cs.redisClient.HDel(ctx, pendingInfoKeyOf("k1"), "transaction_id")
+	s.store.forgetPayment(t, "k1")
 
 	cs.recoverPending(ctx, time.Now().Add(2*recoveryDelay))
 	checkNothingPending(t, cs)
@@ -289,7 +293,7 @@ func TestRecoverRetriesRefundWithoutShipping(t *testing.T) {
 	}
 	for range 2 {
 		now = now.Add(pendingTTL * 3 / 4)
-		s.redis.FastForward(pendingTTL * 3 / 4)
+		s.store.passTime(t, pendingTTL*3/4)
 		cs.recoverPending(ctx, now)
 	}
 	if n := pendingCount(t, cs); n != 1 {
@@ -334,28 +338,25 @@ func TestRecoverRefundsWhenShippingHangs(t *testing.T) {
 }
 
 // failFirstSave makes the first attempt to save the result of k1 fail.
-type failFirstSave struct{ failed bool }
+type failFirstSave struct {
+	orderStore
+	failed bool
+}
 
-func (h *failFirstSave) DialHook(next redis.DialHook) redis.DialHook          { return next }
-func (h *failFirstSave) ProcessHook(next redis.ProcessHook) redis.ProcessHook { return next }
-func (h *failFirstSave) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
-	return func(ctx context.Context, cmds []redis.Cmder) error {
-		for _, cmd := range cmds {
-			if args := cmd.Args(); !h.failed && len(args) > 1 && args[0] == "set" && args[1] == resultKeyOf("k1") {
-				h.failed = true
-				return errors.New("redis is down")
-			}
-		}
-		return next(ctx, cmds)
+func (h *failFirstSave) complete(ctx context.Context, key string, response *pb.PlaceOrderResponse, email string, next time.Time) error {
+	if !h.failed && key == "k1" {
+		h.failed = true
+		return errors.New("the store is down")
 	}
+	return h.orderStore.complete(ctx, key, response, email, next)
 }
 
 // The parcel is on its way, but the result could not be saved.
 func TestRecoverDoesNotRefundShippedOrder(t *testing.T) {
 	cs, s := newShop(t)
 	stopAtShipping(t, cs, s)
-	hook := &failFirstSave{}
-	cs.redisClient.AddHook(hook)
+	hook := &failFirstSave{orderStore: cs.orders}
+	cs.orders = hook
 
 	cs.recoverPending(context.Background(), time.Now().Add(refundAfter+recoveryDelay))
 	if !hook.failed || s.shipped != 1 {
@@ -402,7 +403,7 @@ func TestRecoverWaitsForCanceledShipment(t *testing.T) {
 	cs.recoverPending(ctx, now)
 	for range 2 {
 		now = now.Add(pendingTTL * 3 / 4)
-		s.redis.FastForward(pendingTTL * 3 / 4)
+		s.store.passTime(t, pendingTTL*3/4)
 		cs.recoverPending(ctx, now)
 	}
 	if len(s.refunded) != 0 || len(s.notices) != 0 || pendingCount(t, cs) != 1 {
@@ -547,13 +548,9 @@ func TestReopenedCartAfterCancellationIsNewOrder(t *testing.T) {
 	}
 }
 
-func unsentMails(t *testing.T, cs *checkoutService) int64 {
+func unsentMails(t *testing.T, cs *checkoutService) int {
 	t.Helper()
-	n, err := cs.redisClient.ZCard(context.Background(), mailQueueKey).Result()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return n
+	return queued(t, cs, mailQueue)
 }
 
 func TestRecoverSendsMailWhenEmailIsBack(t *testing.T) {
@@ -591,7 +588,7 @@ func TestRecoverSendsMailWhenEmailIsBack(t *testing.T) {
 	if n := unsentMails(t, cs); n != 0 {
 		t.Errorf("unsent emails = %d, want 0", n)
 	}
-	if s.redis.Exists(mailKeyOf("k1")) {
+	if rec, err := cs.orders.get(ctx, "k1"); err != nil || rec.email != "" {
 		t.Error("the address is kept after sending")
 	}
 }

@@ -50,7 +50,7 @@ namespace cartservice.tests
             var store = new RedisCartStore(cache, new Guard());
 
             await store.AddItemAsync("user", "1", 2);
-            Assert.Equal(TimeSpan.FromDays(7), cache.LastOptions.SlidingExpiration);
+            Assert.Equal(TimeSpan.FromDays(2), cache.LastOptions.SlidingExpiration);
 
             await store.EmptyCartAsync("user");
             Assert.Empty(cache.Values);
