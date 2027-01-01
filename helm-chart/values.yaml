@@ -465,9 +465,9 @@ resilience:
           # 結果を待つ (または引き継ぐ) ので、二重には決済されない
           attempts: 3
           perTryTimeout: 1500ms
-          # unavailableは、frontendが間隔を空けて送り直す。ここでも送り直すと、障害中に試行が増えすぎる
-          # deadline-exceededは必要。perTryTimeoutの時間は相手にも伝わり、相手側が先にこれを返すことがある
-          retryOn: "connect-failure,refused-stream,reset,deadline-exceeded"
+          # perTryTimeoutの時間は相手にも伝わり、相手側が先にdeadline-exceededやunavailableを返すことがある。
+          # どちらかが欠けると、そこで送り直しが終わり、注文が失敗する
+          retryOn: "connect-failure,refused-stream,reset,deadline-exceeded,unavailable"
 
     # 同じ注文の番号では1回しか配送も取消も決まらないので、聞き直してよい。
     # 上限がないと、止まったPodの返事を待ち続け、注文の画面が出なくなる
