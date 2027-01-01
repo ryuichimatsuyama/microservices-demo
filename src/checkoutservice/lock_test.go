@@ -30,7 +30,7 @@ func TestPlaceOrderTakesOverFromStoppedPod(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	time.AfterFunc(150*time.Millisecond, func() { s.redis.FastForward(orderLockTTL) })
+	time.AfterFunc(150*time.Millisecond, func() { s.store.passTime(t, orderLockTTL) })
 
 	resp, err := cs.PlaceOrder(ctx, req)
 	if err != nil {
@@ -53,7 +53,7 @@ func TestStoppedPodDoesNotDiscardOrderTakenOver(t *testing.T) {
 		t.Fatalf("lock: %v %v", stopped, err)
 	}
 	close(stopped.stop)
-	s.redis.FastForward(orderLockTTL)
+	s.store.passTime(t, orderLockTTL)
 	stopAtShipping(t, cs, s) // another attempt charges the order
 
 	if err := discardUnpaid(ctx, stopped, "k1"); err != errLockLost {
@@ -73,7 +73,7 @@ func TestLockIsKeptWhileProcessing(t *testing.T) {
 		t.Fatalf("lock: %v %v", lock, err)
 	}
 	for i := 0; i < 4; i++ {
-		s.redis.FastForward(200 * time.Millisecond)
+		s.store.passTime(t, 200*time.Millisecond)
 		time.Sleep(250 * time.Millisecond)
 	}
 	if other, err := cs.lockOrder(ctx, "k1"); err != nil || other != nil {
@@ -85,4 +85,26 @@ func TestLockIsKeptWhileProcessing(t *testing.T) {
 		t.Fatalf("lock after release: %v %v", other, err)
 	}
 	other.release()
+}
+
+// The pod comes back while the payment is on its way, after another one has
+// completed the order. It must not leave a part of the order behind.
+func TestStoppedPodDoesNotRecordPaymentLate(t *testing.T) {
+	cs, s := newShop(t)
+	ctx := context.Background()
+	stopped, err := cs.lockOrder(ctx, "k1")
+	if err != nil || stopped == nil {
+		t.Fatalf("lock: %v %v", stopped, err)
+	}
+	close(stopped.stop)
+	s.store.passTime(t, orderLockTTL)
+	resp, err := cs.PlaceOrder(ctx, placeOrderRequest("k1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cs.orders.setTransaction(ctx, "k1", stopped.token, "late"); err != errLockLost {
+		t.Errorf("late payment record: %v, want it refused", err)
+	}
+	s.check(t, resp)
+	checkNothingPending(t, cs)
 }

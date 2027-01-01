@@ -7,8 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/alicebob/miniredis/v2"
-	"github.com/redis/go-redis/v9"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -119,9 +117,6 @@ func newTestService(t *testing.T, payment *fakePayment) *checkoutService {
 	}
 	t.Cleanup(func() { conn.Close() })
 
-	rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
-	t.Cleanup(func() { rdb.Close() })
-
 	return &checkoutService{
 		productCatalogSvcConn: conn,
 		cartSvcConn:           conn,
@@ -129,7 +124,7 @@ func newTestService(t *testing.T, payment *fakePayment) *checkoutService {
 		shippingSvcConn:       conn,
 		emailSvcConn:          conn,
 		paymentSvcConn:        conn,
-		redisClient:           rdb,
+		orders:                newTestStore(t),
 	}
 }
 
@@ -234,7 +229,7 @@ type shop struct {
 	mailGate    chan struct{} // emails wait until it is closed
 	mailed      chan string
 	onCharge    func()
-	redis       *miniredis.Miniredis
+	store       testStore
 	cartErr     error // GetCart fails with it once
 	mailDown    bool
 }
@@ -387,7 +382,7 @@ func newShop(t *testing.T) (*checkoutService, *shop) {
 		refunded:    map[string]int64{},
 		shippedKeys: map[string]bool{},
 		canceled:    map[string]bool{},
-		redis:       miniredis.RunT(t),
+		store:       newTestStore(t),
 		mailGate:    make(chan struct{}),
 		mailed:      make(chan string, 10),
 	}
@@ -411,12 +406,10 @@ func newShop(t *testing.T) (*checkoutService, *shop) {
 	}
 	t.Cleanup(func() { conn.Close() })
 	t.Cleanup(func() { close(s.mailGate) })
-	rdb := redis.NewClient(&redis.Options{Addr: s.redis.Addr()})
-	t.Cleanup(func() { rdb.Close() })
 
 	return &checkoutService{
 		productCatalogSvcConn: conn, cartSvcConn: conn, currencySvcConn: conn,
-		shippingSvcConn: conn, emailSvcConn: conn, paymentSvcConn: conn, redisClient: rdb,
+		shippingSvcConn: conn, emailSvcConn: conn, paymentSvcConn: conn, orders: s.store,
 	}, s
 }
 

@@ -2,11 +2,18 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -31,6 +38,24 @@ func eachStore(t *testing.T, f func(t *testing.T, a, b *server)) {
 		}
 		f(t, servers[0], servers[1])
 	})
+	if endpoint := os.Getenv("DYNAMODB_TEST_ENDPOINT"); endpoint != "" {
+		t.Run("dynamodb", func(t *testing.T) {
+			client := dynamodb.New(dynamodb.Options{
+				Region: "ap-northeast-1", BaseEndpoint: &endpoint,
+				Credentials: credentials.NewStaticCredentialsProvider("test", "test", ""),
+			})
+			table := fmt.Sprintf("shipments-%d", time.Now().UnixNano())
+			if _, err := client.CreateTable(context.Background(), &dynamodb.CreateTableInput{
+				TableName: &table, BillingMode: types.BillingModePayPerRequest,
+				AttributeDefinitions: []types.AttributeDefinition{{AttributeName: aws.String("pk"), AttributeType: types.ScalarAttributeTypeS}},
+				KeySchema:            []types.KeySchemaElement{{AttributeName: aws.String("pk"), KeyType: types.KeyTypeHash}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			s := dynamoShipments{client, table}
+			f(t, &server{shipments: s}, &server{shipments: s})
+		})
+	}
 	t.Run("memory", func(t *testing.T) {
 		s := &memoryShipments{}
 		f(t, &server{shipments: s}, &server{shipments: s})

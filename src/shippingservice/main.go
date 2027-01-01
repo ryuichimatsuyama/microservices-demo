@@ -88,7 +88,12 @@ func main() {
 		log.Info("Stats disabled.")
 		srv = grpc.NewServer()
 	}
-	store, err := newShipments(os.Getenv("SHIPPING_REDIS_ADDR"))
+	var store shipments
+	if table := os.Getenv("ORDERS_TABLE"); table != "" {
+		store, err = newDynamoShipments(context.Background(), table)
+	} else {
+		store, err = newShipments(os.Getenv("SHIPPING_REDIS_ADDR"))
+	}
 	if err != nil {
 		log.Fatal(err)
 	}

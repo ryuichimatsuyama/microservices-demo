@@ -25,7 +25,7 @@ namespace cartservice.cartstore
     public class RedisCartStore : ICartStore
     {
         // この期間使われなかったカートは消える
-        private static readonly TimeSpan Expiration = TimeSpan.FromDays(7);
+        private static readonly TimeSpan Expiration = TimeSpan.FromDays(2);
         // IDはブラウザから届くため、長さを制限する。通常はUUIDの36文字
         private const int MaxUserIdLength = 128;
         private const int MaxKeyLength = 64;

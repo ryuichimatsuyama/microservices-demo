@@ -41,6 +41,10 @@ spec:
       app: {{ .Values.shippingService.name }}
   template:
     metadata:
+      {{- with include "ordersDynamodbAnnotations" . }}
+      annotations:
+        {{- . | nindent 8 }}
+      {{- end }}
       labels:
         app: {{ .Values.shippingService.name }}
     spec:
@@ -76,7 +80,10 @@ spec:
         ports:
         - containerPort: 50051
         env:
-        # 配送済みか取消済みかの記録。checkoutserviceと同じRedisを、別のキーで使う
+        # 配送済みか取消済みかの記録。checkoutserviceと同じ保存先を、別のキーで使う
+        {{- if .Values.ordersDynamodb.table }}
+        {{- include "ordersDynamodbEnv" . | nindent 8 }}
+        {{- else }}
         - name: SHIPPING_REDIS_ADDR
           {{- if .Values.checkoutRedis.existingSecret }}
           valueFrom:
@@ -86,6 +93,7 @@ spec:
           {{- else }}
           value: "redis-checkout:6379"
           {{- end }}
+        {{- end }}
         - name: PORT
           value: "50051"
         {{- if not .Values.googleCloudOperations.profiler }}

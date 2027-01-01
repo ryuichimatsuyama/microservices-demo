@@ -91,6 +91,9 @@ spec:
       annotations:
         # 停止時に、処理中の注文が終わる前に通信を切らない (shutdown.goの待ち時間の合計15秒より長くする)
         proxy.istio.io/config: '{"terminationDrainDuration": "20s"}'
+        {{- with include "ordersDynamodbAnnotations" . }}
+        {{- . | nindent 8 }}
+        {{- end }}
       labels:
         app: {{ .Values.checkoutService.name }}
     spec:
@@ -138,6 +141,9 @@ spec:
             port: 5050
             service: ""
         env:
+        {{- if .Values.ordersDynamodb.table }}
+        {{- include "ordersDynamodbEnv" . | nindent 8 }}
+        {{- else }}
         - name: CHECKOUT_REDIS_ADDR
           {{- if .Values.checkoutRedis.existingSecret }}
           valueFrom:
@@ -147,6 +153,7 @@ spec:
           {{- else }}
           value: "redis-checkout:6379"
           {{- end }}
+        {{- end }}
         {{- with .Values.checkoutService.refundAfter }}
         - name: ORDER_REFUND_AFTER
           value: {{ . | quote }}
@@ -309,7 +316,7 @@ spec:
         ports:
         - "5050"
 {{- end }}
-{{- if not .Values.checkoutRedis.existingSecret }}
+{{- if not (or .Values.ordersDynamodb.table .Values.checkoutRedis.existingSecret) }}
 ---
 apiVersion: apps/v1
 kind: Deployment
