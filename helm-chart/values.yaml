@@ -411,13 +411,15 @@ resilience:
               retryIgnorePreviousHosts: true
               backoff: 1ms
 
+          # frontendが追加ごとに番号を付け、cartserviceが同じ番号を2回数えないので、聞き直してよい。
+          # 番号に対応していない版 (07f344e4より前) では、二重に追加される
           - name: add-item
             uri: /hipstershop.CartService/AddItem
             timeout: 2s
             retries:
-              attempts: 1
-              perTryTimeout: 1s
-              retryOn: "connect-failure,refused-stream,unavailable"
+              attempts: 2
+              perTryTimeout: 500ms
+              retryOn: "5xx,reset,connect-failure,refused-stream,unavailable,cancelled,deadline-exceeded"
               retryIgnorePreviousHosts: true
               backoff: 1ms
 
