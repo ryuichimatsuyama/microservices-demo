@@ -43,6 +43,10 @@ spec:
     metadata:
       labels:
         app: {{ .Values.recommendationService.name }}
+      {{- with include "istioProxyResources" .Values.recommendationService }}
+      annotations:
+        {{- . | trim | nindent 8 }}
+      {{- end }}
     spec:
       {{- with include "topologySpread" (dict "root" $ "service" .Values.recommendationService) }}
       {{- . | trim | nindent 6 }}

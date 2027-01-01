@@ -43,6 +43,10 @@ spec:
     metadata:
       labels:
         app: {{ .Values.currencyService.name }}
+      {{- with include "istioProxyResources" .Values.currencyService }}
+      annotations:
+        {{- . | trim | nindent 8 }}
+      {{- end }}
     spec:
       {{- with include "topologySpread" (dict "root" $ "service" .Values.currencyService) }}
       {{- . | trim | nindent 6 }}

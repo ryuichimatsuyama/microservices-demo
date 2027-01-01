@@ -36,10 +36,10 @@ spec:
       policies:
       - type: Percent
         value: 100
-        periodSeconds: 30
+        periodSeconds: 15
       - type: Pods
-        value: 2
-        periodSeconds: 30
+        value: 4
+        periodSeconds: 15
       selectPolicy: Max
     scaleDown:
       # 波のたびに増減しないよう、5分間落ち着いてから減らす
