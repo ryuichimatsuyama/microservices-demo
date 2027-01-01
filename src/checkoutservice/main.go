@@ -328,7 +328,7 @@ func (cs *checkoutService) PlaceOrder(ctx context.Context, req *pb.PlaceOrderReq
 	}
 
 	// ② このリクエストの処理権をSET NXで取得
-	release, acquired, err := cs.lockOrder(ctx, idempotencyKey)
+	lock, err := cs.lockOrder(ctx, idempotencyKey)
 	if err != nil {
 		return nil, status.Errorf(
 			codes.Internal,
@@ -337,7 +337,7 @@ func (cs *checkoutService) PlaceOrder(ctx context.Context, req *pb.PlaceOrderReq
 		)
 	}
 
-	if !acquired {
+	if lock == nil {
 		log.Infof(
 			"[PlaceOrder] duplicate request is already processing idempotency_key=%q",
 			idempotencyKey,
@@ -348,7 +348,7 @@ func (cs *checkoutService) PlaceOrder(ctx context.Context, req *pb.PlaceOrderReq
 			waitInterval = 100 * time.Millisecond
 		)
 
-		for i := 0; i < maxAttempts && !acquired; i++ {
+		for i := 0; i < maxAttempts && lock == nil; i++ {
 			select {
 			case <-ctx.Done():
 				return nil, status.Error(
@@ -390,9 +390,9 @@ func (cs *checkoutService) PlaceOrder(ctx context.Context, req *pb.PlaceOrderReq
 				)
 			}
 
-			// 先の試行が結果を残さずに終わっていれば (決済前に呼び出し元が打ち切ったときなど)、
+			// 先の試行が結果を残さずに終わるか、そのPodが止まっていれば、
 			// 来ない結果を待ち続けず、この試行が引き継ぐ
-			release, acquired, err = cs.lockOrder(ctx, idempotencyKey)
+			lock, err = cs.lockOrder(ctx, idempotencyKey)
 			if err != nil {
 				return nil, status.Errorf(
 					codes.Internal,
@@ -402,7 +402,7 @@ func (cs *checkoutService) PlaceOrder(ctx context.Context, req *pb.PlaceOrderReq
 			}
 		}
 
-		if !acquired {
+		if lock == nil {
 			return nil, status.Error(
 				codes.Unavailable,
 				"order is still being processed",
@@ -410,7 +410,7 @@ func (cs *checkoutService) PlaceOrder(ctx context.Context, req *pb.PlaceOrderReq
 		}
 	}
 
-	defer release()
+	defer lock.release()
 
 	log.Infof(
 		"[PlaceOrder] idempotency lock acquired idempotency_key=%q",
@@ -450,7 +450,9 @@ func (cs *checkoutService) PlaceOrder(ctx context.Context, req *pb.PlaceOrderReq
 	} else {
 		log.Infof("[PlaceOrder] resuming order_id=%q idempotency_key=%q", order.GetOrderId(), idempotencyKey)
 	}
-	if err := cs.savePending(ctx, idempotencyKey, order, req.UserId, req.Email); err != nil {
+	if err := cs.savePending(ctx, lock, idempotencyKey, order, req.UserId, req.Email); err == errLockLost {
+		return nil, err
+	} else if err != nil {
 		return nil, status.Errorf(codes.Internal, "failed to save order draft: %v", err)
 	}
 
@@ -462,7 +464,7 @@ func (cs *checkoutService) PlaceOrder(ctx context.Context, req *pb.PlaceOrderReq
 		// カードの拒否は入力の誤りなので、サービスの障害(Internal)と区別して返す
 		if status.Code(err) == codes.InvalidArgument {
 			// 決済されていないので、入力を直した次の試行では注文を作り直す
-			if err := cs.discardPending(workCtx, idempotencyKey); err != nil {
+			if err := discardUnpaid(workCtx, lock, idempotencyKey); err != nil {
 				log.Warnf("[PlaceOrder] failed to delete order draft idempotency_key=%q: %v", idempotencyKey, err)
 			}
 			return nil, status.Errorf(codes.InvalidArgument, "failed to charge card: %v", err)

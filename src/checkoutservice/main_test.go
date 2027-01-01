@@ -532,11 +532,11 @@ func TestPlaceOrderCanBeRetriedWhenCartIsUnreachable(t *testing.T) {
 
 func TestPlaceOrderTakesOverAbandonedAttempt(t *testing.T) {
 	cs, s := newShop(t)
-	release, acquired, err := cs.lockOrder(context.Background(), "k1")
-	if err != nil || !acquired {
-		t.Fatalf("lock: %v %v", acquired, err)
+	lock, err := cs.lockOrder(context.Background(), "k1")
+	if err != nil || lock == nil {
+		t.Fatalf("lock: %v %v", lock, err)
 	}
-	time.AfterFunc(150*time.Millisecond, release) // it ends without a result
+	time.AfterFunc(150*time.Millisecond, lock.release) // it ends without a result
 
 	start := time.Now()
 	resp, err := cs.PlaceOrder(context.Background(), placeOrderRequest("k1"))

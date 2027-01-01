@@ -114,9 +114,14 @@ func TestRecoverDiscardsUnpaidOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	// checkoutservice stopped right before the charge
-	if err := cs.savePending(ctx, "k1", order, req.UserId, req.Email); err != nil {
+	lock, err := cs.lockOrder(ctx, "k1")
+	if err != nil || lock == nil {
+		t.Fatalf("lock: %v %v", lock, err)
+	}
+	if err := cs.savePending(ctx, lock, "k1", order, req.UserId, req.Email); err != nil {
 		t.Fatal(err)
 	}
+	lock.release()
 
 	cs.recoverPending(ctx, time.Now().Add(2*recoveryDelay))
 	checkNothingPending(t, cs)
@@ -163,15 +168,15 @@ func TestRecoverSkipsOrderBeingProcessed(t *testing.T) {
 	cs, s := newShop(t)
 	ctx := context.Background()
 	stopAtShipping(t, cs, s)
-	release, acquired, err := cs.lockOrder(ctx, "k1")
-	if err != nil || !acquired {
-		t.Fatalf("lock: %v %v", acquired, err)
+	lock, err := cs.lockOrder(ctx, "k1")
+	if err != nil || lock == nil {
+		t.Fatalf("lock: %v %v", lock, err)
 	}
 	cs.recoverPending(ctx, time.Now().Add(2*recoveryDelay))
 	if s.shipped != 0 {
 		t.Error("processed an order that another attempt holds")
 	}
-	release()
+	lock.release()
 	cs.recoverPending(ctx, time.Now().Add(2*recoveryDelay))
 	if s.shipped != 1 {
 		t.Errorf("shipped %d times, want 1", s.shipped)

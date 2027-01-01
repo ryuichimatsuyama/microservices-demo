@@ -21,11 +21,9 @@ const (
 	// 未完了の注文を残す期間
 	pendingTTL = 7 * 24 * time.Hour
 
-	orderLockTTL = 30 * time.Second
-
 	recoveryInterval = 30 * time.Second
 	// 決済前に載せてから、または前回の失敗から、次に自動処理するまでの時間。
-	// ロックの期限より長くし、処理中の注文に割り込まない
+	// 注文の処理にかかる時間より長くし、処理中の注文に割り込まない
 	recoveryDelay = time.Minute
 	recoveryBatch = 20
 	stuckAfter    = 10 * time.Minute
@@ -35,6 +33,10 @@ const (
 	// 確認メールをまだ送れていない注文のキーを、次に送る時刻の順に並べたもの
 	mailQueueKey = "checkout:mail:pending"
 )
+
+// 処理中のPodが延長し続ける。延長が途絶えたら、そのPodは止まったとみなして別の試行が引き継ぐ。
+// frontendが送り直している間 (約6秒) に引き継げる長さにする
+var orderLockTTL = 3 * time.Second
 
 // 決済済みの注文を配送できないとき、取り消して返金するまでの時間
 var refundAfter = time.Hour
@@ -70,29 +72,97 @@ else
 end
 `)
 
-// lockOrder reports false if another attempt is processing the order.
-func (cs *checkoutService) lockOrder(ctx context.Context, key string) (release func(), acquired bool, err error) {
-	token := uuid.NewString()
-	acquired, err = cs.redisClient.SetNX(ctx, lockKeyOf(key), token, orderLockTTL).Result()
+var extendLockScript = redis.NewScript(`
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+	return redis.call("PEXPIRE", KEYS[1], ARGV[2])
+else
+	return 0
+end
+`)
+
+// orderLock is held by the attempt that processes the order.
+type orderLock struct {
+	client *redis.Client
+	key    string
+	token  string
+	ttl    time.Duration
+	stop   chan struct{}
+}
+
+var errLockLost = status.Error(codes.Unavailable, "another attempt has taken over the order")
+
+// lockOrder returns nil if another attempt is processing the order.
+func (cs *checkoutService) lockOrder(ctx context.Context, key string) (*orderLock, error) {
+	l := &orderLock{client: cs.redisClient, key: lockKeyOf(key), token: uuid.NewString(), ttl: orderLockTTL, stop: make(chan struct{})}
+	acquired, err := l.client.SetNX(ctx, l.key, l.token, l.ttl).Result()
 	if err != nil || !acquired {
-		return nil, false, err
+		return nil, err
 	}
-	return func() {
-		if err := releaseLockScript.Run(context.Background(), cs.redisClient, []string{lockKeyOf(key)}, token).Err(); err != nil {
-			log.Errorf("failed to release idempotency lock key=%q: %v", key, err)
+	go l.keep()
+	return l, nil
+}
+
+// keep extends the lock until it is released or lost.
+func (l *orderLock) keep() {
+	ticker := time.NewTicker(l.ttl / 3)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-l.stop:
+			return
+		case <-ticker.C:
+			ctx, cancel := context.WithTimeout(context.Background(), l.ttl/3)
+			held, err := extendLockScript.Run(ctx, l.client, []string{l.key}, l.token, l.ttl.Milliseconds()).Int()
+			cancel()
+			if err != nil {
+				log.Warnf("failed to extend idempotency lock key=%q: %v", l.key, err)
+			} else if held == 0 {
+				log.Warnf("lost idempotency lock key=%q", l.key)
+				return
+			}
 		}
-	}, true, nil
+	}
+}
+
+func (l *orderLock) release() {
+	close(l.stop)
+	if err := releaseLockScript.Run(context.Background(), l.client, []string{l.key}, l.token).Err(); err != nil {
+		log.Errorf("failed to release idempotency lock key=%q: %v", l.key, err)
+	}
+}
+
+// update writes only while the lock is held. An attempt that was frozen must not
+// overwrite the order of the one that took over.
+func (l *orderLock) update(ctx context.Context, write func(redis.Pipeliner) error) error {
+	var err error
+	// 確認から書き込みまでの間にロックが延長されると、失敗してやり直しになる
+	for i := 0; i < 3; i++ {
+		err = l.client.Watch(ctx, func(tx *redis.Tx) error {
+			token, err := tx.Get(ctx, l.key).Result()
+			if err == redis.Nil || (err == nil && token != l.token) {
+				return errLockLost
+			} else if err != nil {
+				return err
+			}
+			_, err = tx.TxPipelined(ctx, write)
+			return err
+		}, l.key)
+		if err != redis.TxFailedErr {
+			return err
+		}
+	}
+	return err
 }
 
 // savePending records the order before it is charged, so that it can be
 // finished even if the customer never retries.
-func (cs *checkoutService) savePending(ctx context.Context, key string, order *pb.OrderResult, userID, email string) error {
+func (cs *checkoutService) savePending(ctx context.Context, lock *orderLock, key string, order *pb.OrderResult, userID, email string) error {
 	encoded, err := encodeProto(order)
 	if err != nil {
 		return err
 	}
 	now := time.Now()
-	_, err = cs.redisClient.TxPipelined(ctx, func(p redis.Pipeliner) error {
+	return lock.update(ctx, func(p redis.Pipeliner) error {
 		p.Set(ctx, draftKeyOf(key), encoded, pendingTTL)
 		p.HSet(ctx, pendingInfoKeyOf(key), "user_id", userID, "email", email)
 		p.HSetNX(ctx, pendingInfoKeyOf(key), "created", now.Unix())
@@ -103,7 +173,6 @@ func (cs *checkoutService) savePending(ctx context.Context, key string, order *p
 		p.ZAdd(ctx, pendingKey, redis.Z{Score: float64(now.Add(recoveryDelay).Unix()), Member: key})
 		return nil
 	})
-	return err
 }
 
 // keyToProcess returns the key of the unfinished order that the request repeats, or
@@ -156,6 +225,15 @@ func (cs *checkoutService) discardPending(ctx context.Context, key string) error
 		return nil
 	})
 	return err
+}
+
+// discardUnpaid removes the order unless another attempt has taken it over, which
+// may have charged it in the meantime.
+func discardUnpaid(ctx context.Context, lock *orderLock, key string) error {
+	return lock.update(ctx, func(p redis.Pipeliner) error {
+		removePending(ctx, p, key)
+		return nil
+	})
 }
 
 // chargeOnce charges the order unless an earlier attempt already did, and
@@ -256,11 +334,11 @@ func (cs *checkoutService) recoverOrder(ctx context.Context, key string, now tim
 	ctx, cancel := context.WithTimeout(ctx, orderCompletionTimeout)
 	defer cancel()
 
-	release, acquired, err := cs.lockOrder(ctx, key)
-	if err != nil || !acquired {
+	lock, err := cs.lockOrder(ctx, key)
+	if err != nil || lock == nil {
 		return err
 	}
-	defer release()
+	defer lock.release()
 
 	// 失敗し続ける注文が他の注文をふさがないよう、先に次の時刻へ送る
 	if err := cs.redisClient.ZAddXX(ctx, pendingKey, redis.Z{Score: float64(now.Add(recoveryDelay).Unix()), Member: key}).Err(); err != nil {
@@ -278,7 +356,7 @@ func (cs *checkoutService) recoverOrder(ctx context.Context, key string, now tim
 		return err
 	}
 	if order == nil {
-		return cs.discardPending(ctx, key)
+		return discardUnpaid(ctx, lock, key)
 	}
 	info, err := cs.redisClient.HGetAll(ctx, pendingInfoKeyOf(key)).Result()
 	if err != nil {
@@ -307,7 +385,7 @@ func (cs *checkoutService) recoverOrder(ctx context.Context, key string, now tim
 	if err != nil {
 		if status.Code(err) == codes.InvalidArgument {
 			log.Warnf("[recovery] discarding unpaid order_id=%q idempotency_key=%q", order.GetOrderId(), key)
-			return cs.discardPending(ctx, key)
+			return discardUnpaid(ctx, lock, key)
 		}
 		return err
 	}
@@ -507,11 +585,11 @@ func (cs *checkoutService) recoverMail(ctx context.Context, key string, now time
 	defer cancel()
 
 	// 別のPodと同時に送らない
-	release, acquired, err := cs.lockOrder(ctx, "mail:"+key)
-	if err != nil || !acquired {
+	lock, err := cs.lockOrder(ctx, "mail:"+key)
+	if err != nil || lock == nil {
 		return err
 	}
-	defer release()
+	defer lock.release()
 
 	// 送れない1通が他をふさがないよう、先に次の時刻へ送る
 	if err := cs.redisClient.ZAddXX(ctx, mailQueueKey, redis.Z{Score: float64(now.Add(recoveryDelay).Unix()), Member: key}).Err(); err != nil {
