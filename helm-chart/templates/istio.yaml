@@ -60,6 +60,7 @@ spec:
         perTryTimeout: {{ $route.retries.perTryTimeout }}
         retryOn: {{ $route.retries.retryOn | quote }}
         retryIgnorePreviousHosts: {{ $route.retries.retryIgnorePreviousHosts }}
+        retryRemoteLocalities: {{ $.Values.resilience.defaults.virtualService.retries.retryRemoteLocalities }}
         backoff: {{ $route.retries.backoff }}
 
       route:
@@ -109,6 +110,7 @@ spec:
         perTryTimeout: {{ dig "virtualService" "retries" "perTryTimeout" $.Values.resilience.defaults.virtualService.retries.perTryTimeout $svc }}
         retryOn: {{ dig "virtualService" "retries" "retryOn" $.Values.resilience.defaults.virtualService.retries.retryOn $svc | quote }}
         retryIgnorePreviousHosts: {{ dig "virtualService" "retries" "retryIgnorePreviousHosts" $.Values.resilience.defaults.virtualService.retries.retryIgnorePreviousHosts $svc }}
+        retryRemoteLocalities: {{ $.Values.resilience.defaults.virtualService.retries.retryRemoteLocalities }}
         backoff: {{ dig "virtualService" "retries" "backoff" $.Values.resilience.defaults.virtualService.retries.backoff $svc }}
       {{- end }}
 
