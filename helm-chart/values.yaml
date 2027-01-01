@@ -82,7 +82,7 @@ adService:
 cartService:
   image:
     repository: "cartservice"
-    tag: fab2b9d3aab282c4e8f130e5c3c5760b7e9fc707
+    tag: 8b6f199b1a8d2ab3021d6e6ad46c2d9b2b598e18
   create: true
   name: cartservice
   resources:
@@ -98,7 +98,7 @@ checkoutService:
   replicas: 2
   image:
     repository: "checkoutservice"
-    tag: 54dbdfec4819a14ca56374f22bb223bd99e625da
+    tag: 8b6f199b1a8d2ab3021d6e6ad46c2d9b2b598e18
   create: true
   name: checkoutservice
   # 決済済みの注文を配送できないとき、取り消して返金するまでの時間。空なら1時間
@@ -208,7 +208,7 @@ paymentService:
   replicas: 2
   image:
     repository: "paymentservice"
-    tag: 7f01110f4f882e76b3dbb50038667e42a2c380c0
+    tag: 8b6f199b1a8d2ab3021d6e6ad46c2d9b2b598e18
   create: true
   name: paymentservice
   resources:
@@ -266,7 +266,7 @@ shippingService:
   replicas: 2
   image:
     repository: "shippingservice"
-    tag: 48013f69dcb9666a412bf533b2ff0b111c4e0bce
+    tag: 8b6f199b1a8d2ab3021d6e6ad46c2d9b2b598e18
   create: true
   name: shippingservice
   resources:
