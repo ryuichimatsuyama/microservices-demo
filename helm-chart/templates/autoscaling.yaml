@@ -1,0 +1,49 @@
+{{- /*
+混んだときにPodを増やす。通常はserviceのreplicasまで減る。
+有効にするときは、Argo CDがreplicasを元に戻さないよう、ignoreDifferencesも設定する。
+*/ -}}
+{{- if .Values.autoscaling.enabled }}
+{{- range $key, $max := .Values.autoscaling.maxReplicas }}
+{{- $service := index $.Values $key }}
+{{- if $service.create }}
+{{- $rollout := and (eq $key "checkoutService") $.Values.argoRollouts.enabled }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ $service.name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    app: {{ $service.name }}
+spec:
+  scaleTargetRef:
+    apiVersion: {{ ternary "argoproj.io/v1alpha1" "apps/v1" $rollout }}
+    kind: {{ ternary "Rollout" "Deployment" $rollout }}
+    name: {{ $service.name }}
+  minReplicas: {{ $service.replicas }}
+  maxReplicas: {{ $max }}
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        # CPUの要求が実際より小さいので、割合ではなく使用量で決める (istio-proxyの分を含む)
+        type: AverageValue
+        averageValue: {{ $.Values.autoscaling.averageCpu }}
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      policies:
+      - type: Percent
+        value: 100
+        periodSeconds: 15
+      - type: Pods
+        value: 4
+        periodSeconds: 15
+      selectPolicy: Max
+    scaleDown:
+      # 波のたびに増減しないよう、5分間落ち着いてから減らす
+      stabilizationWindowSeconds: 300
+{{- end }}
+{{- end }}
+{{- end }}

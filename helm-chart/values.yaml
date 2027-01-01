@@ -368,6 +368,22 @@ namespace:
   # Specifies if the Namespace of the release is created by this chart.
   create: true
 
+# 混んだときにPodを増やす。metrics-serverが必要
+autoscaling:
+  enabled: false
+  # Pod 1台の平均がこれを超えたら増やす
+  averageCpu: 120m
+  # 増やす上限。ノードの費用の上限も、これで決まる
+  maxReplicas:
+    frontend: 8
+    currencyService: 6
+    productCatalogService: 6
+    cartService: 4
+    recommendationService: 4
+    checkoutService: 4
+    paymentService: 4
+    shippingService: 4
+
 resilience:
   defaults:
     destinationRule:

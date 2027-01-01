@@ -45,6 +45,9 @@ spec:
         app: {{ .Values.frontend.name }}
       annotations:
         sidecar.istio.io/rewriteAppHTTPProbers: "true"
+        {{- with include "istioProxyResources" .Values.frontend }}
+        {{- . | trim | nindent 8 }}
+        {{- end }}
     spec:
       {{- with include "topologySpread" (dict "root" $ "service" .Values.frontend) }}
       {{- . | trim | nindent 6 }}
