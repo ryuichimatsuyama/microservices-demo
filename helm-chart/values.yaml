@@ -375,12 +375,13 @@ resilience:
       loadBalancer: LEAST_REQUEST
       outlierDetection:
         splitExternalLocalOriginErrors: true
-        # 1回の遅れで外すと、元気なPodが先に外れ、2台のうち1台までしか外せないため、
-        # 本当に止まったPodへ送り続ける。2回なら、1つのリクエストの3回目が別のPodに届く
+        # 1回の遅れで外すと、元気なPodまで外れやすい。2回なら、1つのリクエストの3回目が別のPodに届く
         consecutiveLocalOriginFailures: 2
         interval: 100ms
         baseEjectionTime: 30s
-        maxEjectionPercent: 50
+        # 50だと2台のうち1台しか外せない。起動直後などで遅い元気なPodが先に外れると、
+        # 本当に止まったPodを外せず、送り直しも同じPodに届いて失敗し続ける
+        maxEjectionPercent: 100
         # すべてのPodが外れたら、外した分も含めて送る。0(既定)だと、戻るまで全部失敗する
         minHealthPercent: 10
 
