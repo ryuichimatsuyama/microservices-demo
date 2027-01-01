@@ -16,6 +16,7 @@ package main
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	pb "github.com/GoogleCloudPlatform/microservices-demo/src/frontend/genproto"
@@ -40,6 +41,7 @@ var (
 	productsCache   = newTTLCache[struct{}, []*pb.Product]()
 	productCache    = newTTLCache[string, *pb.Product]()
 	conversionCache = newTTLCache[conversion, *pb.Money]()
+	adsCache        = newTTLCache[string, []*pb.Ad]()
 )
 
 func (fe *frontendServer) getCurrencies(ctx context.Context) ([]string, error) {
@@ -215,8 +217,11 @@ func (fe *frontendServer) getAd(ctx context.Context, ctxKeys []string) ([]*pb.Ad
 	ctx, cancel := context.WithTimeout(ctx, time.Millisecond*100)
 	defer cancel()
 
-	resp, err := pb.NewAdServiceClient(fe.adSvcConn).GetAds(ctx, &pb.AdRequest{
-		ContextKeys: ctxKeys,
+	ads, err := adsCache.get(ctx, strings.Join(ctxKeys, ","), func(ctx context.Context) ([]*pb.Ad, error) {
+		resp, err := pb.NewAdServiceClient(fe.adSvcConn).GetAds(ctx, &pb.AdRequest{
+			ContextKeys: ctxKeys,
+		})
+		return resp.GetAds(), err
 	})
-	return resp.GetAds(), errors.Wrap(err, "failed to get ads")
+	return ads, errors.Wrap(err, "failed to get ads")
 }
