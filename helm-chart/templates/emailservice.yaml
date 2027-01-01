@@ -193,6 +193,7 @@ spec:
     - operation:
         paths:
         - /hipstershop.EmailService/SendOrderConfirmation
+        - /hipstershop.EmailService/SendOrderCancellation
         methods:
         - POST
         ports:
