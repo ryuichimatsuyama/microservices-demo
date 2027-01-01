@@ -389,6 +389,9 @@ resilience:
     destinationRule:
       enabled: true
       loadBalancer: LEAST_REQUEST
+      # outlierDetectionがあると、Istioは既定で同じAZのPodだけに送る。PodのAZごとの数は
+      # そろわないため、混雑時に1台へ集中し、ほかのAZに増えたPodは使われなかった
+      preferSameZone: false
       outlierDetection:
         splitExternalLocalOriginErrors: true
         # 1回の遅れで外すと、元気なPodまで外れやすい。2回なら、1つのリクエストの3回目が別のPodに届く
@@ -411,7 +414,7 @@ resilience:
         perTryTimeout: 500ms
         retryOn: "5xx,reset,connect-failure,refused-stream,unavailable,cancelled,deadline-exceeded"
         retryIgnorePreviousHosts: true
-        # Istioは同じAZのPodを優先する。これがないと、送り直しも同じAZの止まったPodに届く
+        # 同じAZのPodを優先する設定 (preferSameZone) のとき、これがないと、送り直しも同じAZの止まったPodに届く
         retryRemoteLocalities: true
         backoff: 1ms
 
