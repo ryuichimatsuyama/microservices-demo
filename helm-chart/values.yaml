@@ -98,7 +98,7 @@ checkoutService:
   replicas: 2
   image:
     repository: "checkoutservice"
-    tag: 7f01110f4f882e76b3dbb50038667e42a2c380c0
+    tag: c82c9e15a20d76d005dc8f17716e783ec5124807
   create: true
   name: checkoutservice
   # 決済済みの注文を配送できないとき、取り消して返金するまでの時間。空なら1時間
