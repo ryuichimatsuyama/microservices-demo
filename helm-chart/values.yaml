@@ -160,7 +160,7 @@ frontend:
     latencyThresholdMs: "500.0"
   image:
     repository: "frontend"
-    tag: 4e6a8d07ad84652ab638f661337f699dd970f230
+    tag: c1a63d40a1a2ac4af39150d3e5be57cb5d108746
   create: true
   name: frontend
   externalService: true
@@ -246,7 +246,7 @@ recommendationService:
   replicas: 2
   image:
     repository: "recommendationservice"
-    tag: 7f01110f4f882e76b3dbb50038667e42a2c380c0
+    tag: c1a63d40a1a2ac4af39150d3e5be57cb5d108746
   create: true
   name: recommendationservice
   resources:

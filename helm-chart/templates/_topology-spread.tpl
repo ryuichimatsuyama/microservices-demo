@@ -15,5 +15,14 @@ topologySpreadConstraints:
       app: {{ .service.name }}
   matchLabelKeys:
   - {{ .hashLabel | default "pod-template-hash" }}
+# 増えたPodが1つのノードに集まると、そこだけCPUを使い切る。できるだけ分けるが、ノードは増やさない
+- maxSkew: 1
+  topologyKey: kubernetes.io/hostname
+  whenUnsatisfiable: ScheduleAnyway
+  labelSelector:
+    matchLabels:
+      app: {{ .service.name }}
+  matchLabelKeys:
+  - {{ .hashLabel | default "pod-template-hash" }}
 {{- end }}
 {{- end }}

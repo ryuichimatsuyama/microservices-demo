@@ -91,6 +91,8 @@ spec:
           grpc:
             port: 8080
         livenessProbe:
+          # 混雑で返事が遅いだけのPodを再起動すると、台数が減ってさらに混む
+          timeoutSeconds: 5
           periodSeconds: 5
           grpc:
             port: 8080
