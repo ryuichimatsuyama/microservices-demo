@@ -27,6 +27,12 @@ namespace cartservice.cartstore
         private static readonly DistributedCacheEntryOptions Expiration = new() { SlidingExpiration = TimeSpan.FromDays(7) };
         // IDはブラウザから届くため、長さを制限する。通常はUUIDの36文字
         private const int MaxUserIdLength = 128;
+        private const int MaxKeyLength = 64;
+        // 送り直しは数秒以内に届くので、直近の分だけ覚えればよい
+        private const int RecentKeys = 10;
+        // 覚えた番号は内部用なので、読み出した側には渡さない
+        private static readonly Google.Protobuf.MessageParser<Hipstershop.Cart> CartParser =
+            Hipstershop.Cart.Parser.WithDiscardUnknownFields(true);
 
         private readonly IDistributedCache _cache;
         private readonly IMemoryGuard _guard;
@@ -37,13 +43,17 @@ namespace cartservice.cartstore
             _guard = guard;
         }
 
-        public async Task AddItemAsync(string userId, string productId, int quantity)
+        public async Task AddItemAsync(string userId, string productId, int quantity, string idempotencyKey = "")
         {
             Console.WriteLine($"AddItemAsync called with userId={userId}, productId={productId}, quantity={quantity}");
 
             if (userId.Length > MaxUserIdLength)
             {
                 throw new RpcException(new Status(StatusCode.InvalidArgument, "user ID is too long"));
+            }
+            if (idempotencyKey.Length > MaxKeyLength)
+            {
+                throw new RpcException(new Status(StatusCode.InvalidArgument, "idempotency key is too long"));
             }
             if (_guard != null && !await _guard.HasRoomAsync())
             {
@@ -52,17 +62,22 @@ namespace cartservice.cartstore
 
             try
             {
-                Hipstershop.Cart cart;
+                Hipstershop.StoredCart cart;
                 var value = await _cache.GetAsync(userId);
                 if (value == null)
                 {
-                    cart = new Hipstershop.Cart();
+                    cart = new Hipstershop.StoredCart();
                     cart.UserId = userId;
                     cart.Items.Add(new Hipstershop.CartItem { ProductId = productId, Quantity = quantity });
                 }
                 else
                 {
-                    cart = Hipstershop.Cart.Parser.ParseFrom(value);
+                    cart = Hipstershop.StoredCart.Parser.ParseFrom(value);
+                    if (idempotencyKey != "" && cart.RecentKeys.Contains(idempotencyKey))
+                    {
+                        Console.WriteLine($"AddItemAsync already applied for userId={userId}, productId={productId}");
+                        return;
+                    }
                     var existingItem = cart.Items.SingleOrDefault(i => i.ProductId == productId);
                     if (existingItem == null)
                     {
@@ -71,6 +86,15 @@ namespace cartservice.cartstore
                     else
                     {
                         existingItem.Quantity += quantity;
+                    }
+                }
+                // 商品と同じ値に入れて一度に書く。別々に書くと、間で止まったときに食い違う
+                if (idempotencyKey != "")
+                {
+                    cart.RecentKeys.Add(idempotencyKey);
+                    while (cart.RecentKeys.Count > RecentKeys)
+                    {
+                        cart.RecentKeys.RemoveAt(0);
                     }
                 }
                 await _cache.SetAsync(userId, cart.ToByteArray(), Expiration);
@@ -106,7 +130,7 @@ namespace cartservice.cartstore
 
                 if (value != null)
                 {
-                    return Hipstershop.Cart.Parser.ParseFrom(value);
+                    return CartParser.ParseFrom(value);
                 }
 
                 // We decided to return empty cart in cases when user wasn't in the cache before

@@ -4,6 +4,7 @@ using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
 using cartservice.cartstore;
+using Google.Protobuf;
 using Grpc.Core;
 using Microsoft.Extensions.Caching.Distributed;
 using Xunit;
@@ -67,6 +68,63 @@ namespace cartservice.tests
             Assert.Single((await store.GetCartAsync("user")).Items);
             await store.EmptyCartAsync("user");
             Assert.Empty(cache.Values);
+        }
+
+        [Fact]
+        public async Task SameKey_AddsOnce_AndKeysStayInternal()
+        {
+            var cache = new RecordingCache();
+            var store = new RedisCartStore(cache, new Guard());
+
+            await store.AddItemAsync("user", "1", 2, "a");
+            await store.AddItemAsync("user", "1", 2, "a"); // 送り直し
+            Assert.Equal(2, Assert.Single((await store.GetCartAsync("user")).Items).Quantity);
+
+            await store.AddItemAsync("user", "1", 2, "b"); // お客様がもう一度追加した
+            await store.AddItemAsync("user", "1", 2, "a"); // 遅れて届いた送り直し
+            var cart = await store.GetCartAsync("user");
+            Assert.Equal(4, Assert.Single(cart.Items).Quantity);
+            Assert.Equal(new Hipstershop.Cart { UserId = "user", Items = { new Hipstershop.CartItem { ProductId = "1", Quantity = 4 } } }.ToByteArray(), cart.ToByteArray());
+
+            // 番号がない呼び出しは、これまでどおり毎回追加する
+            await store.AddItemAsync("user", "1", 1);
+            await store.AddItemAsync("user", "1", 1);
+            Assert.Equal(6, Assert.Single((await store.GetCartAsync("user")).Items).Quantity);
+        }
+
+        [Fact]
+        public async Task Keys_AreLimited()
+        {
+            var cache = new RecordingCache();
+            var store = new RedisCartStore(cache, new Guard());
+            for (var i = 0; i < 12; i++)
+            {
+                await store.AddItemAsync("user", "1", 1, $"k{i}");
+            }
+            var stored = Hipstershop.StoredCart.Parser.ParseFrom(cache.Values["user"]);
+            Assert.Equal(10, stored.RecentKeys.Count);
+            Assert.Equal("k2", stored.RecentKeys[0]);
+            Assert.Equal(12, Assert.Single(stored.Items).Quantity);
+
+            var ex = await Assert.ThrowsAsync<RpcException>(() => store.AddItemAsync("user", "1", 1, new string('a', 65)));
+            Assert.Equal(StatusCode.InvalidArgument, ex.StatusCode);
+        }
+
+        [Fact]
+        public async Task Carts_AreCompatibleWithThePreviousVersion()
+        {
+            var cache = new RecordingCache();
+            var store = new RedisCartStore(cache, new Guard());
+            cache.Values["user"] = new Hipstershop.Cart { UserId = "user", Items = { new Hipstershop.CartItem { ProductId = "1", Quantity = 1 } } }.ToByteArray();
+            await store.AddItemAsync("user", "1", 1, "a");
+
+            // 入れ替えの途中で前の版が書き直しても、番号は残る
+            var old = Hipstershop.Cart.Parser.ParseFrom(cache.Values["user"]);
+            old.Items[0].Quantity++;
+            cache.Values["user"] = old.ToByteArray();
+
+            await store.AddItemAsync("user", "1", 1, "a");
+            Assert.Equal(3, Assert.Single((await store.GetCartAsync("user")).Items).Quantity);
         }
 
         [Fact]
