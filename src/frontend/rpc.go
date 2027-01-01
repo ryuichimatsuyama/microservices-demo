@@ -28,7 +28,25 @@ const (
 	avoidNoopCurrencyConversionRPC = false
 )
 
+type conversion struct {
+	fromCode string
+	units    int64
+	nanos    int32
+	toCode   string
+}
+
+var (
+	currenciesCache = newTTLCache[struct{}, []string]()
+	productsCache   = newTTLCache[struct{}, []*pb.Product]()
+	productCache    = newTTLCache[string, *pb.Product]()
+	conversionCache = newTTLCache[conversion, *pb.Money]()
+)
+
 func (fe *frontendServer) getCurrencies(ctx context.Context) ([]string, error) {
+	return currenciesCache.get(ctx, struct{}{}, fe.fetchCurrencies)
+}
+
+func (fe *frontendServer) fetchCurrencies(ctx context.Context) ([]string, error) {
 	currs, err := pb.NewCurrencyServiceClient(fe.currencySvcConn).
 		GetSupportedCurrencies(ctx, &pb.Empty{})
 	if err != nil {
@@ -44,15 +62,18 @@ func (fe *frontendServer) getCurrencies(ctx context.Context) ([]string, error) {
 }
 
 func (fe *frontendServer) getProducts(ctx context.Context) ([]*pb.Product, error) {
-	resp, err := pb.NewProductCatalogServiceClient(fe.productCatalogSvcConn).
-		ListProducts(ctx, &pb.Empty{})
-	return resp.GetProducts(), err
+	return productsCache.get(ctx, struct{}{}, func(ctx context.Context) ([]*pb.Product, error) {
+		resp, err := pb.NewProductCatalogServiceClient(fe.productCatalogSvcConn).
+			ListProducts(ctx, &pb.Empty{})
+		return resp.GetProducts(), err
+	})
 }
 
 func (fe *frontendServer) getProduct(ctx context.Context, id string) (*pb.Product, error) {
-	resp, err := pb.NewProductCatalogServiceClient(fe.productCatalogSvcConn).
-		GetProduct(ctx, &pb.GetProductRequest{Id: id})
-	return resp, err
+	return productCache.get(ctx, id, func(ctx context.Context) (*pb.Product, error) {
+		return pb.NewProductCatalogServiceClient(fe.productCatalogSvcConn).
+			GetProduct(ctx, &pb.GetProductRequest{Id: id})
+	})
 }
 
 func (fe *frontendServer) getCart(ctx context.Context, userID string) ([]*pb.CartItem, error) {
@@ -149,10 +170,13 @@ func (fe *frontendServer) convertCurrency(ctx context.Context, money *pb.Money, 
 	if avoidNoopCurrencyConversionRPC && money.GetCurrencyCode() == currency {
 		return money, nil
 	}
-	return pb.NewCurrencyServiceClient(fe.currencySvcConn).
-		Convert(ctx, &pb.CurrencyConversionRequest{
-			From:   money,
-			ToCode: currency})
+	key := conversion{money.GetCurrencyCode(), money.GetUnits(), money.GetNanos(), currency}
+	return conversionCache.get(ctx, key, func(ctx context.Context) (*pb.Money, error) {
+		return pb.NewCurrencyServiceClient(fe.currencySvcConn).
+			Convert(ctx, &pb.CurrencyConversionRequest{
+				From:   money,
+				ToCode: currency})
+	})
 }
 
 func (fe *frontendServer) getShippingQuote(ctx context.Context, items []*pb.CartItem, currency string) (*pb.Money, error) {

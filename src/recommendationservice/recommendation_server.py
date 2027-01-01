@@ -16,6 +16,7 @@
 
 import os
 import random
+import threading
 import time
 import traceback
 from concurrent import futures
@@ -66,12 +67,38 @@ def initStackdriverProfiling():
   #       logger.warning("Could not initialize Stackdriver Profiler after retrying, giving up")
   return
 
+# 商品の一覧はほとんど変わらないので、短い間だけ覚えて、問い合わせとCPUを減らす
+CATALOG_TTL = 30
+CATALOG_MAX_STALE = 300
+catalog_lock = threading.Lock()
+catalog = {"ids": None, "loaded": 0, "refresh": 0}
+
+def get_product_ids():
+    now = time.monotonic()
+    with catalog_lock:
+        ids = catalog["ids"]
+        if ids is not None and now - catalog["loaded"] >= CATALOG_MAX_STALE:
+            ids = None
+        if ids is not None:
+            if now < catalog["refresh"]:
+                return ids
+            # 期限が切れたときは1人だけが取りに行く。失敗したら1秒後にまた試す
+            catalog["refresh"] = now + 1
+    try:
+        fresh = [x.id for x in product_catalog_stub.ListProducts(demo_pb2.Empty()).products]
+    except grpc.RpcError:
+        if ids is None:
+            raise
+        return ids
+    now = time.monotonic()
+    with catalog_lock:
+        catalog.update(ids=fresh, loaded=now, refresh=now + CATALOG_TTL)
+    return fresh
+
 class RecommendationService(demo_pb2_grpc.RecommendationServiceServicer):
     def ListRecommendations(self, request, context):
         max_responses = 5
-        # fetch list of products from product catalog stub
-        cat_response = product_catalog_stub.ListProducts(demo_pb2.Empty())
-        product_ids = [x.id for x in cat_response.products]
+        product_ids = get_product_ids()
         filtered_products = list(set(product_ids)-set(request.product_ids))
         num_products = len(filtered_products)
         num_return = min(max_responses, num_products)
