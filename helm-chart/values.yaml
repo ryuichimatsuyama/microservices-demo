@@ -461,9 +461,12 @@ resilience:
         # 続ける上限 (10s、orderCompletionTimeout) よりは短くする
         timeout: 8s
         retries:
-          attempts: 1
-          perTryTimeout: 5s
-          retryOn: "connect-failure,refused-stream,unavailable,reset"
+          # 止まったPodを早くあきらめる。決済などで遅いだけのときは、送り直した先が同じ注文の
+          # 結果を待つ (または引き継ぐ) ので、二重には決済されない
+          attempts: 3
+          perTryTimeout: 1500ms
+          # unavailableは、frontendが間隔を空けて送り直す。ここでも送り直すと、障害中に試行が増えすぎる
+          retryOn: "connect-failure,refused-stream,reset"
 
     # 同じ注文の番号では1回しか配送も取消も決まらないので、聞き直してよい。
     # 上限がないと、止まったPodの返事を待ち続け、注文の画面が出なくなる
