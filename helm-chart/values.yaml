@@ -395,8 +395,9 @@ resilience:
         perTryTimeout: 500ms
         retryOn: "5xx,reset,connect-failure,refused-stream,unavailable,cancelled,deadline-exceeded"
         retryIgnorePreviousHosts: true
-        # 短すぎると、止まったPodが送り先から外れる前に送り直し、また同じPodに届く
-        backoff: 50ms
+        # Istioは同じAZのPodを優先する。これがないと、送り直しも同じAZの止まったPodに届く
+        retryRemoteLocalities: true
+        backoff: 1ms
 
   services:
     cartservice:
@@ -475,7 +476,6 @@ resilience:
         # 全体を短く打ち切ると、決済は成功したのに結果を受け取れなくなる
         timeout: 4s
         retries:
-          # 送り先から外れるのは2回続けて失敗した後なので、3回目で別のPodに届く。
           # 同じ注文の番号なら前回の結果が返り、二重には決済されない
           attempts: 2
           perTryTimeout: 1s
