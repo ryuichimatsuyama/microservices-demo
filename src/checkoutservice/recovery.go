@@ -38,19 +38,20 @@ type orderLock struct {
 	token string
 	ttl   time.Duration
 	stop  chan struct{}
+	done  bool // 結果の保存と同時に外した
 }
 
 var errLockLost = status.Error(codes.Unavailable, "another attempt has taken over the order")
 
-// lockOrder returns nil if another attempt is processing the order.
-func (cs *checkoutService) lockOrder(ctx context.Context, key string) (*orderLock, error) {
+// lockOrder returns nil if another attempt is processing the order, or else the order, too.
+func (cs *checkoutService) lockOrder(ctx context.Context, key string) (*orderLock, *orderRecord, error) {
 	l := &orderLock{store: cs.orders, key: key, token: uuid.NewString(), ttl: orderLockTTL, stop: make(chan struct{})}
-	acquired, err := l.store.lock(ctx, l.key, l.token, l.ttl)
-	if err != nil || !acquired {
-		return nil, err
+	rec, err := l.store.lock(ctx, l.key, l.token, l.ttl)
+	if err != nil || rec == nil {
+		return nil, nil, err
 	}
 	go l.keep()
-	return l, nil
+	return l, rec, nil
 }
 
 // keep extends the lock until it is released or lost.
@@ -76,6 +77,9 @@ func (l *orderLock) keep() {
 }
 
 func (l *orderLock) release() {
+	if l.done {
+		return
+	}
 	close(l.stop)
 	ctx, cancel := context.WithTimeout(context.Background(), l.ttl)
 	defer cancel()
@@ -90,40 +94,38 @@ func (cs *checkoutService) savePending(ctx context.Context, lock *orderLock, key
 	return cs.orders.savePending(ctx, key, lock.token, order, userID, email, time.Now().Add(recoveryDelay))
 }
 
-// keyToProcess returns the key of the unfinished order that the request repeats, or
-// else its own key. Reopening the cart page gives the order a new key, but if the
+// orderToProcess returns the unfinished order that the request repeats, or else its
+// own. Reopening the cart page gives the order a new key, but if the
 // earlier one was paid, a second order would charge the customer twice.
-func (cs *checkoutService) keyToProcess(ctx context.Context, key, userID string) (string, error) {
+func (cs *checkoutService) orderToProcess(ctx context.Context, key, userID string) (string, *orderRecord, error) {
 	if userID == "" {
-		return key, nil
+		own, err := cs.orders.get(ctx, key)
+		return key, own, err
 	}
-	earlier, last, err := cs.orders.links(ctx, key, userID)
+	own, earlier, last, err := cs.orders.open(ctx, key, userID)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	// 前回の押下で引き継いでいれば、注文が完了してカートが空になった後も同じ結果を返す
 	if earlier != "" {
-		return earlier, nil
+		rec, err := cs.orders.get(ctx, earlier)
+		return earlier, rec, err
 	}
-	if last == "" || last == key {
-		return key, nil
-	}
-
-	if own, err := cs.orders.get(ctx, key); err != nil || own.result != nil || own.draft != nil || own.canceled {
-		return key, err
+	if last == "" || last == key || own.result != nil || own.draft != nil || own.canceled {
+		return key, own, nil
 	}
 	latest, err := cs.orders.get(ctx, last)
 	// 返金する注文は引き継がない
 	if err != nil || latest.draft == nil || latest.canceled {
-		return key, err
+		return key, own, err
 	}
 	unfinished := latest.draft
 	cart, err := cs.getUserCart(ctx, userID)
 	if err != nil || !sameItems(cart, cartItemsOf(unfinished)) {
-		return key, err
+		return key, own, err
 	}
 	log.Infof("[PlaceOrder] continuing order_id=%q idempotency_key=%q instead of %q", unfinished.GetOrderId(), last, key)
-	return last, cs.orders.setContinued(ctx, key, last)
+	return last, latest, cs.orders.setContinued(ctx, key, last)
 }
 
 // discardUnpaid removes the order unless another attempt has taken it over, which
@@ -134,7 +136,7 @@ func discardUnpaid(ctx context.Context, lock *orderLock, key string) error {
 
 // chargeOnce charges the order unless an earlier attempt already did, in which case
 // txID is its transaction. It returns the transaction.
-func (cs *checkoutService) chargeOnce(ctx context.Context, lock *orderLock, key, txID string, order *pb.OrderResult, card *pb.CreditCardInfo) (string, error) {
+func (cs *checkoutService) chargeOnce(ctx context.Context, key, txID string, order *pb.OrderResult, card *pb.CreditCardInfo) (string, error) {
 	if txID != "" {
 		return txID, nil
 	}
@@ -144,30 +146,37 @@ func (cs *checkoutService) chargeOnce(ctx context.Context, lock *orderLock, key,
 		return "", err
 	}
 	log.Infof("payment went through (transaction_id: %s)", txID)
-	// 失敗しても、次の試行でpaymentserviceの記録から決済済みだと分かる
-	if err := lock.store.setTransaction(ctx, key, lock.token, txID); err != nil {
-		log.Warnf("failed to record payment idempotency_key=%q: %v", key, err)
-	}
 	return txID, nil
 }
 
 // shipAndSave completes a paid order.
-func (cs *checkoutService) shipAndSave(ctx context.Context, key string, order *pb.OrderResult, email string) (*pb.PlaceOrderResponse, error) {
+func (cs *checkoutService) shipAndSave(ctx context.Context, lock *orderLock, key, txID string, order *pb.OrderResult, email string) (*pb.PlaceOrderResponse, error) {
 	var err error
 	order.ShippingTrackingId, err = cs.shipOrder(ctx, order.GetShippingAddress(), cartItemsOf(order), key)
 	if err != nil {
+		// 決済の番号は、ふだんは結果と一緒に保存する。ここで残せなくても、次の試行で
+		// paymentserviceの記録から決済済みだと分かる。配送の応答待ちで時間を使い切っていても残す
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+		if err := lock.store.setTransaction(ctx, key, lock.token, txID); err != nil {
+			log.Warnf("failed to record payment idempotency_key=%q: %v", key, err)
+		}
 		return nil, status.Errorf(codes.Unavailable, "shipping error: %+v", err)
 	}
-	return cs.saveResult(ctx, key, order, email)
+	return cs.saveResult(ctx, lock, key, txID, order, email)
 }
 
 // saveResult marks a shipped order as completed. The confirmation is queued in the
 // same write, so that it is not lost if this process stops before sending it.
-func (cs *checkoutService) saveResult(ctx context.Context, key string, order *pb.OrderResult, email string) (*pb.PlaceOrderResponse, error) {
+func (cs *checkoutService) saveResult(ctx context.Context, lock *orderLock, key, txID string, order *pb.OrderResult, email string) (*pb.PlaceOrderResponse, error) {
 	response := &pb.PlaceOrderResponse{Order: order}
-	if err := cs.orders.complete(ctx, key, response, email, time.Now().Add(recoveryDelay)); err != nil {
+	if err := lock.store.complete(ctx, key, lock.token, txID, response, email, time.Now().Add(recoveryDelay)); err == errLockLost {
+		return nil, err
+	} else if err != nil {
 		return nil, status.Errorf(codes.Internal, "failed to save PlaceOrder response: %v", err)
 	}
+	close(lock.stop)
+	lock.done = true
 	log.Infof("[PlaceOrder] result cached idempotency_key=%q", key)
 	return response, nil
 }
@@ -205,7 +214,7 @@ func (cs *checkoutService) recoverOrder(ctx context.Context, key string, now tim
 	ctx, cancel := context.WithTimeout(ctx, orderCompletionTimeout)
 	defer cancel()
 
-	lock, err := cs.lockOrder(ctx, key)
+	lock, rec, err := cs.lockOrder(ctx, key)
 	if err != nil || lock == nil {
 		return err
 	}
@@ -217,10 +226,6 @@ func (cs *checkoutService) recoverOrder(ctx context.Context, key string, now tim
 	}
 
 	// 一覧を読んだ後に、お客様の再試行や別のPodが完了させていることがある
-	rec, err := cs.orders.get(ctx, key)
-	if err != nil {
-		return err
-	}
 	order := rec.draft
 	if rec.result != nil || order == nil {
 		return discardUnpaid(ctx, lock, key)
@@ -241,7 +246,7 @@ func (cs *checkoutService) recoverOrder(ctx context.Context, key string, now tim
 
 	// カードは保存していない。空のカードで呼ぶと、決済済みなら前回の結果が返り、
 	// 決済されていなければ拒否される
-	txID, err := cs.chargeOnce(ctx, lock, key, rec.transactionID, order, &pb.CreditCardInfo{})
+	txID, err := cs.chargeOnce(ctx, key, rec.transactionID, order, &pb.CreditCardInfo{})
 	if err != nil {
 		if status.Code(err) == codes.InvalidArgument {
 			log.Warnf("[recovery] discarding unpaid order_id=%q idempotency_key=%q", order.GetOrderId(), key)
@@ -249,7 +254,7 @@ func (cs *checkoutService) recoverOrder(ctx context.Context, key string, now tim
 		}
 		return err
 	}
-	if _, err := cs.shipAndSave(ctx, key, order, rec.email); err != nil {
+	if _, err := cs.shipAndSave(ctx, lock, key, txID, order, rec.email); err != nil {
 		// 配送できないまま期限を過ぎた。配送後に結果を保存できなかった場合 (Internal) は取り消さない
 		if status.Code(err) != codes.Unavailable || age < refundAfter {
 			return err
@@ -268,7 +273,7 @@ func (cs *checkoutService) recoverOrder(ctx context.Context, key string, now tim
 		}
 		log.Warnf("[recovery] already shipped order_id=%q idempotency_key=%q", order.GetOrderId(), key)
 		order.ShippingTrackingId = trackingID
-		if _, err := cs.saveResult(ctx, key, order, rec.email); err != nil {
+		if _, err := cs.saveResult(ctx, lock, key, txID, order, rec.email); err != nil {
 			return err
 		}
 	}
@@ -419,7 +424,7 @@ func (cs *checkoutService) recoverMail(ctx context.Context, key string, now time
 	defer cancel()
 
 	// 別のPodと同時に送らない
-	lock, err := cs.lockOrder(ctx, "mail:"+key)
+	lock, _, err := cs.lockOrder(ctx, "mail:"+key)
 	if err != nil || lock == nil {
 		return err
 	}

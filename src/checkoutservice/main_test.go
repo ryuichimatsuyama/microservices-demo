@@ -525,7 +525,7 @@ func TestPlaceOrderCanBeRetriedWhenCartIsUnreachable(t *testing.T) {
 
 func TestPlaceOrderTakesOverAbandonedAttempt(t *testing.T) {
 	cs, s := newShop(t)
-	lock, err := cs.lockOrder(context.Background(), "k1")
+	lock, _, err := cs.lockOrder(context.Background(), "k1")
 	if err != nil || lock == nil {
 		t.Fatalf("lock: %v %v", lock, err)
 	}

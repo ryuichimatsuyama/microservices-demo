@@ -21,7 +21,7 @@ func TestPlaceOrderTakesOverFromStoppedPod(t *testing.T) {
 	cs, s := newShop(t)
 	ctx := context.Background()
 	req := placeOrderRequest("k1")
-	stopped, err := cs.lockOrder(ctx, "k1")
+	stopped, _, err := cs.lockOrder(ctx, "k1")
 	if err != nil || stopped == nil {
 		t.Fatalf("lock: %v %v", stopped, err)
 	}
@@ -48,7 +48,7 @@ func TestPlaceOrderTakesOverFromStoppedPod(t *testing.T) {
 func TestStoppedPodDoesNotDiscardOrderTakenOver(t *testing.T) {
 	cs, s := newShop(t)
 	ctx := context.Background()
-	stopped, err := cs.lockOrder(ctx, "k1")
+	stopped, _, err := cs.lockOrder(ctx, "k1")
 	if err != nil || stopped == nil {
 		t.Fatalf("lock: %v %v", stopped, err)
 	}
@@ -68,7 +68,7 @@ func TestLockIsKeptWhileProcessing(t *testing.T) {
 	setLockTTL(t, 300*time.Millisecond)
 	cs, s := newShop(t)
 	ctx := context.Background()
-	lock, err := cs.lockOrder(ctx, "k1")
+	lock, _, err := cs.lockOrder(ctx, "k1")
 	if err != nil || lock == nil {
 		t.Fatalf("lock: %v %v", lock, err)
 	}
@@ -76,11 +76,11 @@ func TestLockIsKeptWhileProcessing(t *testing.T) {
 		s.store.passTime(t, 200*time.Millisecond)
 		time.Sleep(250 * time.Millisecond)
 	}
-	if other, err := cs.lockOrder(ctx, "k1"); err != nil || other != nil {
+	if other, _, err := cs.lockOrder(ctx, "k1"); err != nil || other != nil {
 		t.Fatalf("second lock: %v %v, want it refused", other, err)
 	}
 	lock.release()
-	other, err := cs.lockOrder(ctx, "k1")
+	other, _, err := cs.lockOrder(ctx, "k1")
 	if err != nil || other == nil {
 		t.Fatalf("lock after release: %v %v", other, err)
 	}
@@ -92,7 +92,7 @@ func TestLockIsKeptWhileProcessing(t *testing.T) {
 func TestStoppedPodDoesNotRecordPaymentLate(t *testing.T) {
 	cs, s := newShop(t)
 	ctx := context.Background()
-	stopped, err := cs.lockOrder(ctx, "k1")
+	stopped, _, err := cs.lockOrder(ctx, "k1")
 	if err != nil || stopped == nil {
 		t.Fatalf("lock: %v %v", stopped, err)
 	}

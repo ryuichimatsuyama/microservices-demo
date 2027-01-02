@@ -72,29 +72,18 @@ class HipsterShopServer {
 
     // このリクエストだけが知っているlock owner ID
     const lockToken = crypto.randomUUID();
+    let locked = null;
 
     try {
       logger.info(
         `PaymentService#Charge invoked with idempotency_key=${idempotencyKey}`
       );
 
-      // 1. すでに決済済みなら即座に前回結果を返す
-      const cached = await store.find(idempotencyKey);
+      // 1. lock取得
+      locked = await store.lock(idempotencyKey, lockToken);
 
-      if (cached) {
-        logger.info(
-          `Duplicate payment detected. Returning cached response: ${idempotencyKey}`
-        );
-
-        callback(null, cached);
-        return;
-      }
-
-      // 2. lock取得
-      const acquired = await store.lock(idempotencyKey, lockToken);
-
-      // 3. 別Podが処理中
-      if (!acquired) {
+      // 2. 別Podが処理中
+      if (!locked) {
         logger.info(
           `Payment already processing: ${idempotencyKey}`
         );
@@ -121,13 +110,24 @@ class HipsterShopServer {
         return;
       }
 
+      // 3. すでに決済済みなら、前回の結果を返す。lockの前に調べるだけだと、調べてから
+      // lockを取るまでの間に別の試行が決済を終えたとき、もう一度決済してしまう
+      if (locked.charge) {
+        logger.info(
+          `Duplicate payment detected. Returning cached response: ${idempotencyKey}`
+        );
+        callback(null, locked.charge);
+        return;
+      }
+
       // 4. lock取得成功したPodだけ実際の決済処理
       logger.info(
         `Payment lock acquired: ${idempotencyKey}`
       );
 
-      // 5. 結果保存
+      // 5. 結果保存。lockも外れる
       const response = await store.save(idempotencyKey, lockToken, charge(call.request));
+      locked = null;
 
       logger.info(
         `Payment processed and recorded: ${idempotencyKey}`
@@ -150,6 +150,8 @@ class HipsterShopServer {
         requestContext
       );
 
+      // 取っていないか、もう外れたlockは、そのままにする
+      if (!locked) { return; }
       try {
         await store.unlock(idempotencyKey, lockToken);
       } catch (err) {

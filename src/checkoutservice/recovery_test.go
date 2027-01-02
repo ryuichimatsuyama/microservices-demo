@@ -118,7 +118,7 @@ func TestRecoverDiscardsUnpaidOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	// checkoutservice stopped right before the charge
-	lock, err := cs.lockOrder(ctx, "k1")
+	lock, _, err := cs.lockOrder(ctx, "k1")
 	if err != nil || lock == nil {
 		t.Fatalf("lock: %v %v", lock, err)
 	}
@@ -172,7 +172,7 @@ func TestRecoverSkipsOrderBeingProcessed(t *testing.T) {
 	cs, s := newShop(t)
 	ctx := context.Background()
 	stopAtShipping(t, cs, s)
-	lock, err := cs.lockOrder(ctx, "k1")
+	lock, _, err := cs.lockOrder(ctx, "k1")
 	if err != nil || lock == nil {
 		t.Fatalf("lock: %v %v", lock, err)
 	}
@@ -343,12 +343,12 @@ type failFirstSave struct {
 	failed bool
 }
 
-func (h *failFirstSave) complete(ctx context.Context, key string, response *pb.PlaceOrderResponse, email string, next time.Time) error {
+func (h *failFirstSave) complete(ctx context.Context, key, token, txID string, response *pb.PlaceOrderResponse, email string, next time.Time) error {
 	if !h.failed && key == "k1" {
 		h.failed = true
 		return errors.New("the store is down")
 	}
-	return h.orderStore.complete(ctx, key, response, email, next)
+	return h.orderStore.complete(ctx, key, token, txID, response, email, next)
 }
 
 // The parcel is on its way, but the result could not be saved.

@@ -14,6 +14,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
+
+	pb "github.com/GoogleCloudPlatform/microservices-demo/src/checkoutservice/genproto"
 )
 
 // testStore is an orderStore whose clock and contents tests can change.
@@ -118,13 +120,13 @@ func TestOnlyOneAttemptGetsTheLock(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			ok, err := s.lock(ctx, "k1", uuid.NewString(), time.Minute)
+			rec, err := s.lock(ctx, "k1", uuid.NewString(), time.Minute)
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
 				t.Error(err)
 			}
-			if ok {
+			if rec != nil {
 				got++
 			}
 		}()
@@ -152,5 +154,27 @@ func TestDiscardKeepsUnsentMail(t *testing.T) {
 	rec, err := s.store.get(ctx, "k1")
 	if err != nil || rec.result == nil {
 		t.Errorf("result = %v, err = %v, want the result to be kept", rec, err)
+	}
+}
+
+// The SDK sends a write again if only its response was lost.
+func TestDynamoCompleteAgainAfterLostResponse(t *testing.T) {
+	s, ok := newTestStore(t).(testDynamo)
+	if !ok {
+		t.Skip("DynamoDB only")
+	}
+	ctx := context.Background()
+	if rec, err := s.lock(ctx, "k", "a", time.Minute); err != nil || rec == nil {
+		t.Fatalf("lock = %v, %v", rec, err)
+	}
+	result := &pb.PlaceOrderResponse{Order: &pb.OrderResult{OrderId: "o1"}}
+	for i := 0; i < 2; i++ {
+		if err := s.complete(ctx, "k", "a", "tx", result, "", time.Now()); err != nil {
+			t.Fatalf("complete %d: %v", i+1, err)
+		}
+	}
+	other := &pb.PlaceOrderResponse{Order: &pb.OrderResult{OrderId: "o2"}}
+	if err := s.complete(ctx, "k", "b", "tx2", other, "", time.Now()); err != errLockLost {
+		t.Fatalf("complete by another attempt = %v, want errLockLost", err)
 	}
 }

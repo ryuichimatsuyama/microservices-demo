@@ -7,6 +7,10 @@ toolchain go1.27.5
 require (
 	cloud.google.com/go/profiler v0.7.2
 	github.com/alicebob/miniredis/v2 v2.41.0
+	github.com/aws/aws-sdk-go-v2 v1.51.5
+	github.com/aws/aws-sdk-go-v2/config v1.34.6
+	github.com/aws/aws-sdk-go-v2/credentials v1.22.6
+	github.com/aws/aws-sdk-go-v2/service/dynamodb v1.76.6
 	github.com/google/uuid v1.6.0
 	github.com/pkg/errors v0.9.1
 	github.com/redis/go-redis/v9 v9.24.1
@@ -20,14 +24,10 @@ require (
 )
 
 require (
-	github.com/aws/aws-sdk-go-v2 v1.51.5 // indirect
-	github.com/aws/aws-sdk-go-v2/config v1.34.6 // indirect
-	github.com/aws/aws-sdk-go-v2/credentials v1.22.6 // indirect
 	github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.20 // indirect
 	github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.23 // indirect
 	github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.23 // indirect
 	github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.23 // indirect
-	github.com/aws/aws-sdk-go-v2/service/dynamodb v1.76.6 // indirect
 	github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.34 // indirect
 	github.com/aws/aws-sdk-go-v2/service/internal/endpoint-discovery v1.13.23 // indirect
 	github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.23 // indirect
@@ -63,7 +63,7 @@ require (
 	golang.org/x/crypto v0.60.0 // indirect
 	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/oauth2 v0.38.0 // indirect
-	golang.org/x/sync v0.25.0 // indirect
+	golang.org/x/sync v0.25.0
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 	golang.org/x/time v0.16.0 // indirect
