@@ -1,6 +1,8 @@
 const { createClient } = require('redis');
 const { DynamoDBClient, GetItemCommand, UpdateItemCommand, ConditionalCheckFailedException } = require('@aws-sdk/client-dynamodb');
 
+const grpc = require('@grpc/grpc-js');
+
 const logger = require('./logger');
 
 const DAY_SECONDS = 24 * 60 * 60;
@@ -20,9 +22,9 @@ const releaseLockScript = `
 /**
  * 決済と返金の記録。同じキーの決済と返金を、1回だけにする。
  *   find(key)                 決済の結果。なければnull
- *   lock(key, token)          他の試行が処理中ならfalse
+ *   lock(key, token)          他の試行が処理中ならnull。取れたら { charge }。chargeは取れた時点の決済の結果
  *   unlock(key, token)        自分のロックだけを外す
- *   save(key, token, charge)  決済の結果を残す。先に残った結果があれば、それを返す
+ *   save(key, token, charge)  決済の結果を残し、ロックを外す。先に残った結果があれば、それを返す
  *   refund(key, refundId)     返金を残す。先の返金があれば、その番号を返す
  */
 class RedisStore {
@@ -39,7 +41,8 @@ class RedisStore {
   }
 
   async lock(key, token) {
-    return Boolean(await this.client.set(`payment:idempotency:lock:${key}`, token, { NX: true, EX: LOCK_SECONDS }));
+    const acquired = await this.client.set(`payment:idempotency:lock:${key}`, token, { NX: true, EX: LOCK_SECONDS });
+    return acquired ? { charge: await this.find(key) } : null;
   }
 
   async unlock(key, token) {
@@ -49,6 +52,7 @@ class RedisStore {
   async save(key, token, charge) {
     // checkoutserviceの結果と同じ長さにする
     await this.client.set(`payment:idempotency:${key}`, JSON.stringify(charge), { EX: DAY_SECONDS });
+    await this.unlock(key, token);
     return charge;
   }
 
@@ -76,38 +80,41 @@ class DynamoStore {
     return Item ?? {};
   }
 
-  // 条件に合わなければfalse
+  // 条件に合わなければnull、合えば変更後の項目
   async update(key, change, condition, values) {
     try {
-      await this.client.send(new UpdateItemCommand({
+      const { Attributes } = await this.client.send(new UpdateItemCommand({
         TableName: this.table,
         Key: { pk: { S: `payment#${key}` } },
         UpdateExpression: change,
         ConditionExpression: condition,
-        ExpressionAttributeValues: values
+        ExpressionAttributeValues: values,
+        ReturnValues: 'ALL_NEW'
       }));
-      return true;
+      return Attributes ?? {};
     } catch (err) {
-      if (err instanceof ConditionalCheckFailedException) { return false; }
+      if (err instanceof ConditionalCheckFailedException) { return null; }
       throw err;
     }
   }
+
+  chargeOf(item) { return item.charge_result ? JSON.parse(item.charge_result.S) : null; }
 
   // 未完了の注文が残る間 (7日) は、決済したことを忘れない
   expiry() { return { N: String(Math.floor(Date.now() / 1000) + REFUND_TTL_SECONDS) }; }
 
   async find(key) {
-    const charge = (await this.item(key)).charge_result?.S;
-    return charge ? JSON.parse(charge) : null;
+    return this.chargeOf(await this.item(key));
   }
 
   async lock(key, token) {
     const now = Date.now();
-    return this.update(key,
+    const item = await this.update(key,
       'SET lock_token = :token, lock_until = :until, expires_at = if_not_exists(expires_at, :expires)',
       // 応答だけが失われてSDKが送り直したときに、自分のロックで失敗しないようにする
       'attribute_not_exists(lock_until) OR lock_until < :now OR lock_token = :token',
       { ':token': { S: token }, ':now': { N: String(now) }, ':until': { N: String(now + LOCK_SECONDS * 1000) }, ':expires': this.expiry() });
+    return item && { charge: this.chargeOf(item) };
   }
 
   async unlock(key, token) {
@@ -115,9 +122,14 @@ class DynamoStore {
   }
 
   async save(key, token, charge) {
-    const saved = await this.update(key, 'SET charge_result = :charge, expires_at = :expires', 'attribute_not_exists(charge_result)',
-      { ':charge': { S: JSON.stringify(charge) }, ':expires': this.expiry() });
-    return saved ? charge : this.find(key);
+    const saved = await this.update(key, 'SET charge_result = :charge, expires_at = :expires REMOVE lock_token, lock_until',
+      'attribute_not_exists(charge_result) AND lock_token = :token',
+      { ':token': { S: token }, ':charge': { S: JSON.stringify(charge) }, ':expires': this.expiry() });
+    if (saved) { return charge; }
+    const first = await this.find(key);
+    // ロックを失った間に別の試行が決済している。結果は、その試行が残す
+    if (!first) { throw Object.assign(new Error('another attempt has taken over the payment'), { code: grpc.status.UNAVAILABLE }); }
+    return first;
   }
 
   async refund(key, refundId) {

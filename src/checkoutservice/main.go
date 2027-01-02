@@ -269,16 +269,12 @@ func (cs *checkoutService) PlaceOrder(ctx context.Context, req *pb.PlaceOrderReq
 		)
 	}
 
-	idempotencyKey, err := cs.keyToProcess(ctx, idempotencyKey, req.UserId)
+	idempotencyKey, known, err := cs.orderToProcess(ctx, idempotencyKey, req.UserId)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "failed to look up unfinished order: %v", err)
 	}
 
 	// ① すでに処理済みなら保存済みresponseを返す
-	known, err := cs.orders.get(ctx, idempotencyKey)
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to read idempotency state: %v", err)
-	}
 	if known.result != nil {
 		log.Infof(
 			"[PlaceOrder] duplicate request, returning cached response idempotency_key=%q",
@@ -288,7 +284,7 @@ func (cs *checkoutService) PlaceOrder(ctx context.Context, req *pb.PlaceOrderReq
 	}
 
 	// ② このリクエストの処理権を取得
-	lock, err := cs.lockOrder(ctx, idempotencyKey)
+	lock, known, err := cs.lockOrder(ctx, idempotencyKey)
 	if err != nil {
 		return nil, status.Errorf(
 			codes.Internal,
@@ -318,21 +314,21 @@ func (cs *checkoutService) PlaceOrder(ctx context.Context, req *pb.PlaceOrderReq
 			case <-time.After(waitInterval):
 			}
 
-			known, err := cs.orders.get(ctx, idempotencyKey)
+			current, err := cs.orders.get(ctx, idempotencyKey)
 			if err != nil {
 				return nil, status.Errorf(codes.Internal, "failed waiting for existing order result: %v", err)
 			}
-			if known.result != nil {
+			if current.result != nil {
 				log.Infof(
 					"[PlaceOrder] existing result became available idempotency_key=%q",
 					idempotencyKey,
 				)
-				return known.result, nil
+				return current.result, nil
 			}
 
 			// 先の試行が結果を残さずに終わるか、そのPodが止まっていれば、
 			// 来ない結果を待ち続けず、この試行が引き継ぐ
-			lock, err = cs.lockOrder(ctx, idempotencyKey)
+			lock, known, err = cs.lockOrder(ctx, idempotencyKey)
 			if err != nil {
 				return nil, status.Errorf(
 					codes.Internal,
@@ -363,10 +359,6 @@ func (cs *checkoutService) PlaceOrder(ctx context.Context, req *pb.PlaceOrderReq
 	)
 
 	// ロックを取るまでの間に、別の試行が完了していることがある
-	known, err = cs.orders.get(ctx, idempotencyKey)
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to read idempotency state: %v", err)
-	}
 	if known.result != nil {
 		return known.result, nil
 	}
@@ -397,7 +389,8 @@ func (cs *checkoutService) PlaceOrder(ctx context.Context, req *pb.PlaceOrderReq
 	workCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), orderCompletionTimeout)
 	defer cancel()
 
-	if _, err := cs.chargeOnce(workCtx, lock, idempotencyKey, known.transactionID, order, req.CreditCard); err != nil {
+	txID, err := cs.chargeOnce(workCtx, idempotencyKey, known.transactionID, order, req.CreditCard)
+	if err != nil {
 		// カードの拒否は入力の誤りなので、サービスの障害(Internal)と区別して返す
 		if status.Code(err) == codes.InvalidArgument {
 			// 決済されていないので、入力を直した次の試行では注文を作り直す
@@ -409,7 +402,7 @@ func (cs *checkoutService) PlaceOrder(ctx context.Context, req *pb.PlaceOrderReq
 		return nil, status.Errorf(codes.Internal, "failed to charge card: %+v", err)
 	}
 	// 注文は成立したので、カートやメールの処理より先に結果を保存する
-	response, err := cs.shipAndSave(workCtx, idempotencyKey, order, req.Email)
+	response, err := cs.shipAndSave(workCtx, lock, idempotencyKey, txID, order, req.Email)
 	if err != nil {
 		return nil, err
 	}
@@ -426,8 +419,8 @@ func (cs *checkoutService) PlaceOrder(ctx context.Context, req *pb.PlaceOrderReq
 // sendConfirmationAsync does not make the caller wait for a slow email service.
 // If it fails, recoverMails sends the email later.
 func (cs *checkoutService) sendConfirmationAsync(ctx context.Context, key, email string, order *pb.OrderResult) {
+	mailCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), orderCompletionTimeout)
 	go func() {
-		mailCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), orderCompletionTimeout)
 		defer cancel()
 		if err := cs.sendMail(mailCtx, key, email, order); err != nil {
 			log.Warnf("failed to send order confirmation order_id=%q, will try again: %+v", order.GetOrderId(), err)

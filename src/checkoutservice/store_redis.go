@@ -93,8 +93,12 @@ func newRedisStore(ctx context.Context, addr string) (orderStore, error) {
 	return redisStore{client}, nil
 }
 
-func (s redisStore) lock(ctx context.Context, key, token string, ttl time.Duration) (bool, error) {
-	return s.client.SetNX(ctx, lockKeyOf(key), token, ttl).Result()
+func (s redisStore) lock(ctx context.Context, key, token string, ttl time.Duration) (*orderRecord, error) {
+	acquired, err := s.client.SetNX(ctx, lockKeyOf(key), token, ttl).Result()
+	if err != nil || !acquired {
+		return nil, err
+	}
+	return s.get(ctx, key)
 }
 
 func (s redisStore) extend(ctx context.Context, key, token string, ttl time.Duration) (bool, error) {
@@ -158,14 +162,15 @@ func (s redisStore) get(ctx context.Context, key string) (*orderRecord, error) {
 	return rec, err
 }
 
-func (s redisStore) links(ctx context.Context, key, userID string) (string, string, error) {
+func (s redisStore) open(ctx context.Context, key, userID string) (*orderRecord, string, string, error) {
 	keys, err := s.client.MGet(ctx, continuedKeyOf(key), lastOrderKeyOf(userID)).Result()
 	if err != nil {
-		return "", "", err
+		return nil, "", "", err
 	}
 	continued, _ := keys[0].(string)
 	last, _ := keys[1].(string)
-	return continued, last, nil
+	rec, err := s.get(ctx, key)
+	return rec, continued, last, err
 }
 
 func (s redisStore) setContinued(ctx context.Context, key, earlier string) error {
@@ -202,21 +207,21 @@ func removePending(ctx context.Context, p redis.Pipeliner, key string) {
 	p.ZRem(ctx, queueKeyOf(pendingQueue), key)
 }
 
-func (s redisStore) complete(ctx context.Context, key string, response *pb.PlaceOrderResponse, email string, next time.Time) error {
+func (s redisStore) complete(ctx context.Context, key, token, _ string, response *pb.PlaceOrderResponse, email string, next time.Time) error {
 	encoded, err := encodeProto(response)
 	if err != nil {
 		return err
 	}
-	_, err = s.client.TxPipelined(ctx, func(p redis.Pipeliner) error {
+	return s.whileLocked(ctx, key, token, func(p redis.Pipeliner) error {
 		p.Set(ctx, resultKeyOf(key), encoded, resultTTL)
 		if email != "" {
 			p.Set(ctx, mailKeyOf(key), email, resultTTL)
 			p.ZAdd(ctx, queueKeyOf(mailQueue), redis.Z{Score: float64(next.Unix()), Member: key})
 		}
 		removePending(ctx, p, key)
+		p.Del(ctx, lockKeyOf(key))
 		return nil
 	})
-	return err
 }
 
 func (s redisStore) discard(ctx context.Context, key, token string) error {

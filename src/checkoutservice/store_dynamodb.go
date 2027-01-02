@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+	"golang.org/x/sync/errgroup"
 
 	pb "github.com/GoogleCloudPlatform/microservices-demo/src/checkoutservice/genproto"
 )
@@ -57,7 +59,10 @@ func newDynamoStore(ctx context.Context, table string) (orderStore, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	cfg, err := config.LoadDefaultConfig(ctx, config.WithHTTPClient(
-		awshttp.NewBuildableClient().WithTimeout(2*time.Second)))
+		awshttp.NewBuildableClient().WithTimeout(2*time.Second).WithTransportOptions(func(t *http.Transport) {
+			// 既定の10本では、注文が重なるたびに接続を作り直し、CPUと時間を使う
+			t.MaxIdleConnsPerHost = 100
+		})))
 	if err != nil {
 		return nil, err
 	}
@@ -82,19 +87,31 @@ func (s *dynamoStore) item(ctx context.Context, pk string) (dynamoItem, error) {
 
 // update returns false if the condition does not hold.
 func (s *dynamoStore) update(ctx context.Context, pk, change, condition string, values dynamoItem) (bool, error) {
+	item, err := s.updateAndGet(ctx, pk, change, condition, values, types.ReturnValueNone)
+	return item != nil, err
+}
+
+// updateAndGet returns nil if the condition does not hold.
+func (s *dynamoStore) updateAndGet(ctx context.Context, pk, change, condition string, values dynamoItem, want types.ReturnValue) (dynamoItem, error) {
 	in := &dynamodb.UpdateItemInput{
 		TableName: &s.table, Key: dynamoItem{"pk": str(pk)},
-		UpdateExpression: &change, ExpressionAttributeValues: values,
+		UpdateExpression: &change, ExpressionAttributeValues: values, ReturnValues: want,
 	}
 	if condition != "" {
 		in.ConditionExpression = &condition
 	}
-	_, err := s.client.UpdateItem(ctx, in)
+	out, err := s.client.UpdateItem(ctx, in)
 	var failed *types.ConditionalCheckFailedException
 	if errors.As(err, &failed) {
-		return false, nil
+		return nil, nil
 	}
-	return err == nil, err
+	if err != nil {
+		return nil, err
+	}
+	if out.Attributes == nil {
+		return dynamoItem{}, nil
+	}
+	return out.Attributes, nil
 }
 
 func (s *dynamoStore) whileLocked(ctx context.Context, key, token, change string, values dynamoItem) error {
@@ -106,13 +123,18 @@ func (s *dynamoStore) whileLocked(ctx context.Context, key, token, change string
 	return err
 }
 
-func (s *dynamoStore) lock(ctx context.Context, key, token string, ttl time.Duration) (bool, error) {
+func (s *dynamoStore) lock(ctx context.Context, key, token string, ttl time.Duration) (*orderRecord, error) {
 	now := time.Now()
-	return s.update(ctx, orderPK(key),
+	item, err := s.updateAndGet(ctx, orderPK(key),
 		"SET lock_token = :token, lock_until = :until, expires_at = if_not_exists(expires_at, :expires)",
 		// 応答だけが失われてSDKが送り直したときに、自分のロックで失敗しないようにする
 		"attribute_not_exists(lock_until) OR lock_until < :now OR lock_token = :token",
-		dynamoItem{":token": str(token), ":now": num(now.UnixMilli()), ":until": num(now.Add(ttl).UnixMilli()), ":expires": expiry()})
+		dynamoItem{":token": str(token), ":now": num(now.UnixMilli()), ":until": num(now.Add(ttl).UnixMilli()), ":expires": expiry()},
+		types.ReturnValueAllNew)
+	if err != nil || item == nil {
+		return nil, err
+	}
+	return recordOf(item)
 }
 
 func (s *dynamoStore) extend(ctx context.Context, key, token string, ttl time.Duration) (bool, error) {
@@ -137,6 +159,10 @@ func (s *dynamoStore) get(ctx context.Context, key string) (*orderRecord, error)
 	if err != nil {
 		return nil, err
 	}
+	return recordOf(item)
+}
+
+func recordOf(item dynamoItem) (*orderRecord, error) {
 	rec := &orderRecord{
 		canceled: strOf(item, "canceled_order") != "",
 		userID:   strOf(item, "user_id"), email: strOf(item, "email_address"),
@@ -149,6 +175,7 @@ func (s *dynamoStore) get(ctx context.Context, key string) (*orderRecord, error)
 		}
 		rec.created = time.Unix(created, 0)
 	}
+	var err error
 	if rec.result, err = decodeProto(strOf(item, "order_result"), &pb.PlaceOrderResponse{}); err != nil {
 		return nil, err
 	}
@@ -156,13 +183,16 @@ func (s *dynamoStore) get(ctx context.Context, key string) (*orderRecord, error)
 	return rec, err
 }
 
-func (s *dynamoStore) links(ctx context.Context, key, userID string) (string, string, error) {
-	order, err := s.item(ctx, orderPK(key))
-	if err != nil {
-		return "", "", err
+func (s *dynamoStore) open(ctx context.Context, key, userID string) (*orderRecord, string, string, error) {
+	var order, user dynamoItem
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() (err error) { order, err = s.item(gctx, orderPK(key)); return })
+	g.Go(func() (err error) { user, err = s.item(gctx, userPK(userID)); return })
+	if err := g.Wait(); err != nil {
+		return nil, "", "", err
 	}
-	user, err := s.item(ctx, userPK(userID))
-	return strOf(order, "continues_order"), strOf(user, "last_order"), err
+	rec, err := recordOf(order)
+	return rec, strOf(order, "continues_order"), strOf(user, "last_order"), err
 }
 
 func (s *dynamoStore) setContinued(ctx context.Context, key, earlier string) error {
@@ -171,45 +201,59 @@ func (s *dynamoStore) setContinued(ctx context.Context, key, earlier string) err
 	return err
 }
 
-func (s *dynamoStore) savePending(ctx context.Context, key, token string, order *pb.OrderResult, userID, email string, next time.Time) error {
-	encoded, err := encodeProto(order)
+func (s *dynamoStore) savePending(ctx context.Context, key, token string, draft *pb.OrderResult, userID, email string, next time.Time) error {
+	encoded, err := encodeProto(draft)
 	if err != nil {
 		return err
 	}
-	if err := s.whileLocked(ctx, key, token,
-		"SET order_draft = :draft, user_id = :user, email_address = :email, created_at = if_not_exists(created_at, :now), "+
-			"queue_name = :queue, next_at = :next, expires_at = :expires",
-		dynamoItem{
-			":draft": str(encoded), ":user": str(userID), ":email": str(email), ":now": num(time.Now().Unix()),
-			":queue": str(string(pendingQueue)), ":next": num(next.Unix()), ":expires": expiry(),
-		}); err != nil || userID == "" {
-		return err
+	order := func() error {
+		return s.whileLocked(ctx, key, token,
+			"SET order_draft = :draft, user_id = :user, email_address = :email, created_at = if_not_exists(created_at, :now), "+
+				"queue_name = :queue, next_at = :next, expires_at = :expires",
+			dynamoItem{
+				":draft": str(encoded), ":user": str(userID), ":email": str(email), ":now": num(time.Now().Unix()),
+				":queue": str(string(pendingQueue)), ":next": num(next.Unix()), ":expires": expiry(),
+			})
 	}
-	// 2つの書き込みの間で止まっても、まだ決済していないので、二重決済にはならない
-	_, err = s.update(ctx, userPK(userID), "SET last_order = :key, expires_at = :expires", "",
-		dynamoItem{":key": str(key), ":expires": expiry()})
-	return err
+	if userID == "" {
+		return order()
+	}
+	// 片方だけが書けても、両方を書けるまで決済しないので、二重決済にはならない
+	var g errgroup.Group
+	g.Go(order)
+	g.Go(func() error {
+		_, err := s.update(ctx, userPK(userID), "SET last_order = :key, expires_at = :expires", "",
+			dynamoItem{":key": str(key), ":expires": expiry()})
+		return err
+	})
+	return g.Wait()
 }
 
 func (s *dynamoStore) setTransaction(ctx context.Context, key, token, transactionID string) error {
 	return s.whileLocked(ctx, key, token, "SET transaction_id = :tx", dynamoItem{":tx": str(transactionID)})
 }
 
-func (s *dynamoStore) complete(ctx context.Context, key string, response *pb.PlaceOrderResponse, email string, next time.Time) error {
+func (s *dynamoStore) complete(ctx context.Context, key, token, transactionID string, response *pb.PlaceOrderResponse, email string, next time.Time) error {
 	encoded, err := encodeProto(response)
 	if err != nil {
 		return err
 	}
-	values := dynamoItem{":result": str(encoded), ":expires": expiry()}
-	change := "SET order_result = :result, expires_at = :expires"
-	remove := " REMOVE order_draft, user_id, created_at"
+	values := dynamoItem{":result": str(encoded), ":tx": str(transactionID), ":expires": expiry()}
+	change := "SET order_result = :result, transaction_id = :tx, expires_at = :expires"
+	remove := " REMOVE order_draft, user_id, created_at, lock_token, lock_until"
 	if email != "" {
 		change += ", email_address = :email, queue_name = :queue, next_at = :next"
 		values[":email"], values[":queue"], values[":next"] = str(email), str(string(mailQueue)), num(next.Unix())
 	} else {
 		remove += ", email_address, queue_name, next_at"
 	}
-	_, err = s.update(ctx, orderPK(key), change+remove, "", values)
+	err = s.whileLocked(ctx, key, token, change+remove, values)
+	if err == errLockLost {
+		// 応答だけが失われてSDKが送り直すと、1回目の書き込みでロックが外れているため、ここに来る
+		if rec, getErr := s.get(ctx, key); getErr == nil && rec.result.GetOrder().GetOrderId() == response.GetOrder().GetOrderId() && rec.result != nil {
+			return nil
+		}
+	}
 	return err
 }
 
